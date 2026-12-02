@@ -1,0 +1,7 @@
+{
+  "best_val_loss": 3.23237,
+  "onnx_max_diff": 7.152557373046875e-07,
+  "val_rmse_gbdt": 11.2667,
+  "val_rmse_ensemble": 11.2303,
+  "onnx_kb": 428.8
+}

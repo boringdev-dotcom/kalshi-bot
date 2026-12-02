@@ -198,6 +198,23 @@ CREATE TABLE IF NOT EXISTS cash_flows (
   ts TEXT NOT NULL,
   amount REAL NOT NULL
 );
+
+-- Live Kalshi bid + ML Watch snapshots on watched bets, for future real-orderbook recalibration.
+CREATE TABLE IF NOT EXISTS watch_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  position_id INTEGER NOT NULL,
+  game_id TEXT NOT NULL,
+  ticker TEXT NOT NULL,
+  side TEXT NOT NULL,
+  bid INTEGER,
+  ask INTEGER,
+  p_model REAL,
+  ml_p_loss REAL,
+  ml_burst_prob REAL,
+  action TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_watch_snapshots_pos ON watch_snapshots(position_id);
 """
 
 # Columns added after a database may already exist: (table, column, definition).

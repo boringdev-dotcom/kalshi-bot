@@ -1,0 +1,120 @@
+{
+  "test_snapshots": 59772,
+  "test_games": 791,
+  "totals": {
+    "all_quarters": {
+      "baseline_rmse": 12.6474,
+      "gbdt_rmse": 12.4295,
+      "ensemble_rmse": 12.4002,
+      "baseline_logloss": 0.48713,
+      "gbdt_logloss": 0.47737,
+      "ensemble_logloss": 0.47461,
+      "baseline_brier": 0.16125,
+      "gbdt_brier": 0.1574,
+      "ensemble_brier": 0.15656
+    },
+    "q4_only": {
+      "baseline_rmse": 8.4398,
+      "gbdt_rmse": 7.9972,
+      "ensemble_rmse": 7.9449,
+      "baseline_logloss": 0.39249,
+      "gbdt_logloss": 0.37509,
+      "ensemble_logloss": 0.37124,
+      "baseline_brier": 0.12514,
+      "gbdt_brier": 0.11871,
+      "ensemble_brier": 0.11755
+    },
+    "overtime": {
+      "baseline_logloss": 0.15646,
+      "gbdt_logloss": 0.15639,
+      "ensemble_logloss": 0.15711,
+      "q4_baseline_logloss": 0.14359,
+      "q4_ensemble_logloss": 0.14187
+    }
+  },
+  "q4_calibration": [
+    {
+      "bucket": "80-85%",
+      "ens_n": 11813,
+      "ens_pred": 0.8269,
+      "ens_actual": 0.8309,
+      "base_n": 12024,
+      "base_pred": 0.8236,
+      "base_actual": 0.8733
+    },
+    {
+      "bucket": "85-90%",
+      "ens_n": 18751,
+      "ens_pred": 0.8766,
+      "ens_actual": 0.8693,
+      "base_n": 15187,
+      "base_pred": 0.8762,
+      "base_actual": 0.8996
+    },
+    {
+      "bucket": "90-93%",
+      "ens_n": 15732,
+      "ens_pred": 0.9155,
+      "ens_actual": 0.9034,
+      "base_n": 9444,
+      "base_pred": 0.9152,
+      "base_actual": 0.9172
+    },
+    {
+      "bucket": "93-96%",
+      "ens_n": 18567,
+      "ens_pred": 0.9452,
+      "ens_actual": 0.9348,
+      "base_n": 11241,
+      "base_pred": 0.9454,
+      "base_actual": 0.9347
+    },
+    {
+      "bucket": "96%+",
+      "ens_n": 41513,
+      "ens_pred": 0.9865,
+      "ens_actual": 0.9845,
+      "base_n": 42029,
+      "base_pred": 0.9892,
+      "base_actual": 0.98
+    }
+  ],
+  "show_favs_trap_filter": {
+    "baseline_85_90_all": {
+      "n": 15187,
+      "actual_win_rate": 0.8996
+    },
+    "ensemble_strong_edge_plus3pct": {
+      "n": 8935,
+      "actual_win_rate": 0.9248
+    },
+    "ensemble_ultra_conf_93plus": {
+      "n": 4461,
+      "actual_win_rate": 0.9343
+    },
+    "ensemble_flagged_traps_minus3pct": {
+      "n": 1183,
+      "actual_win_rate": 0.7929
+    }
+  },
+  "other_markets": {
+    "quarter_totals": {
+      "baseline_rmse": 6.3234,
+      "gbdt_rmse": 6.2192,
+      "baseline_logloss": 0.52304,
+      "gbdt_logloss": 0.51249
+    },
+    "quarter_spreads": {
+      "baseline_rmse": 6.0234,
+      "gbdt_rmse": 5.95,
+      "baseline_logloss": 0.51116,
+      "gbdt_logloss": 0.49947
+    },
+    "game_spreads": {
+      "baseline_rmse": 9.718,
+      "gbdt_rmse": 9.6389,
+      "baseline_logloss": 0.53141,
+      "gbdt_logloss": 0.52079
+    }
+  }
+}

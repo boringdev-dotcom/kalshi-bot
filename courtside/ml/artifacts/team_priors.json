@@ -1,0 +1,212 @@
+{
+  "BOS": {
+    "total": 212.9179,
+    "q4_share": 0.2318,
+    "three_rate": 0.4879,
+    "fta_rate": 0.2451,
+    "games": 406.0
+  },
+  "PHI": {
+    "total": 227.5032,
+    "q4_share": 0.2348,
+    "three_rate": 0.4118,
+    "fta_rate": 0.2696,
+    "games": 377.0
+  },
+  "GSW": {
+    "total": 219.489,
+    "q4_share": 0.2319,
+    "three_rate": 0.4619,
+    "fta_rate": 0.2333,
+    "games": 373.0
+  },
+  "LAL": {
+    "total": 220.6204,
+    "q4_share": 0.2559,
+    "three_rate": 0.4472,
+    "fta_rate": 0.293,
+    "games": 386.0
+  },
+  "DET": {
+    "total": 214.8553,
+    "q4_share": 0.2441,
+    "three_rate": 0.4166,
+    "fta_rate": 0.2685,
+    "games": 366.0
+  },
+  "ORL": {
+    "total": 215.5275,
+    "q4_share": 0.2417,
+    "three_rate": 0.447,
+    "fta_rate": 0.2686,
+    "games": 366.0
+  },
+  "IND": {
+    "total": 227.0654,
+    "q4_share": 0.2439,
+    "three_rate": 0.4155,
+    "fta_rate": 0.2499,
+    "games": 389.0
+  },
+  "WAS": {
+    "total": 226.4119,
+    "q4_share": 0.2359,
+    "three_rate": 0.4083,
+    "fta_rate": 0.261,
+    "games": 349.0
+  },
+  "ATL": {
+    "total": 223.9827,
+    "q4_share": 0.2365,
+    "three_rate": 0.4386,
+    "fta_rate": 0.2363,
+    "games": 358.0
+  },
+  "HOU": {
+    "total": 225.1214,
+    "q4_share": 0.2519,
+    "three_rate": 0.405,
+    "fta_rate": 0.2567,
+    "games": 362.0
+  },
+  "BKN": {
+    "total": 226.9974,
+    "q4_share": 0.2326,
+    "three_rate": 0.4571,
+    "fta_rate": 0.2994,
+    "games": 352.0
+  },
+  "NOP": {
+    "total": 228.3869,
+    "q4_share": 0.2543,
+    "three_rate": 0.404,
+    "fta_rate": 0.3258,
+    "games": 354.0
+  },
+  "MIA": {
+    "total": 238.2289,
+    "q4_share": 0.2485,
+    "three_rate": 0.4371,
+    "fta_rate": 0.2999,
+    "games": 379.0
+  },
+  "CHI": {
+    "total": 233.4816,
+    "q4_share": 0.2512,
+    "three_rate": 0.4194,
+    "fta_rate": 0.264,
+    "games": 347.0
+  },
+  "TOR": {
+    "total": 221.0301,
+    "q4_share": 0.2376,
+    "three_rate": 0.3995,
+    "fta_rate": 0.2889,
+    "games": 353.0
+  },
+  "CLE": {
+    "total": 232.6706,
+    "q4_share": 0.2481,
+    "three_rate": 0.4395,
+    "fta_rate": 0.2746,
+    "games": 388.0
+  },
+  "MEM": {
+    "total": 228.1126,
+    "q4_share": 0.2485,
+    "three_rate": 0.4306,
+    "fta_rate": 0.2598,
+    "games": 359.0
+  },
+  "NYK": {
+    "total": 213.8292,
+    "q4_share": 0.2339,
+    "three_rate": 0.4424,
+    "fta_rate": 0.2511,
+    "games": 408.0
+  },
+  "MIN": {
+    "total": 221.043,
+    "q4_share": 0.2446,
+    "three_rate": 0.3947,
+    "fta_rate": 0.2584,
+    "games": 395.0
+  },
+  "OKC": {
+    "total": 224.6592,
+    "q4_share": 0.2384,
+    "three_rate": 0.4268,
+    "fta_rate": 0.2266,
+    "games": 397.0
+  },
+  "SAS": {
+    "total": 222.5547,
+    "q4_share": 0.2454,
+    "three_rate": 0.429,
+    "fta_rate": 0.2376,
+    "games": 373.0
+  },
+  "CHA": {
+    "total": 216.4181,
+    "q4_share": 0.2358,
+    "three_rate": 0.4721,
+    "fta_rate": 0.2455,
+    "games": 347.0
+  },
+  "UTA": {
+    "total": 224.6651,
+    "q4_share": 0.2466,
+    "three_rate": 0.425,
+    "fta_rate": 0.2871,
+    "games": 349.0
+  },
+  "DEN": {
+    "total": 228.6839,
+    "q4_share": 0.2401,
+    "three_rate": 0.4007,
+    "fta_rate": 0.2656,
+    "games": 398.0
+  },
+  "PHX": {
+    "total": 223.8336,
+    "q4_share": 0.2342,
+    "three_rate": 0.4214,
+    "fta_rate": 0.2574,
+    "games": 365.0
+  },
+  "DAL": {
+    "total": 227.1416,
+    "q4_share": 0.2432,
+    "three_rate": 0.4317,
+    "fta_rate": 0.2617,
+    "games": 370.0
+  },
+  "SAC": {
+    "total": 225.1868,
+    "q4_share": 0.2456,
+    "three_rate": 0.4193,
+    "fta_rate": 0.2729,
+    "games": 355.0
+  },
+  "POR": {
+    "total": 222.864,
+    "q4_share": 0.2328,
+    "three_rate": 0.4543,
+    "fta_rate": 0.3046,
+    "games": 353.0
+  },
+  "MIL": {
+    "total": 229.679,
+    "q4_share": 0.2471,
+    "three_rate": 0.4774,
+    "fta_rate": 0.2573,
+    "games": 367.0
+  },
+  "LAC": {
+    "total": 223.3742,
+    "q4_share": 0.251,
+    "three_rate": 0.4245,
+    "fta_rate": 0.2529,
+    "games": 365.0
+  }
+}

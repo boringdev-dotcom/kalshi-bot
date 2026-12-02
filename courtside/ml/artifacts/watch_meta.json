@@ -1,0 +1,61 @@
+{
+  "feature_names": [
+    "p_now",
+    "p_entry",
+    "p_from_entry",
+    "p_drop_prev",
+    "p_drop_3step",
+    "p_min_so_far",
+    "bid_prob",
+    "bid_minus_p_now",
+    "bid_minus_p_entry",
+    "secs_left_seg",
+    "seg_frac_left",
+    "abs_margin",
+    "in_bonus_count",
+    "bonus_secs_exposure",
+    "pace_accel_3m",
+    "pts_last_3m",
+    "abs_run_5m",
+    "three_luck",
+    "close_late_intensity",
+    "p_ot_now",
+    "burst_prob",
+    "is_total",
+    "is_quarter",
+    "is_under"
+  ],
+  "direct_policy": {
+    "min_loss_prob": 0.45,
+    "edge_cents": 4.0,
+    "confirm_steps": 1
+  },
+  "wake_claude_loss_prob": 0.3,
+  "val_metrics": {
+    "bets": 4881,
+    "base_win_rate": 0.8611,
+    "exits": 431,
+    "saved": 252,
+    "shaken_out": 179,
+    "sell_precision": 0.5847,
+    "loser_save_rate": 0.3717,
+    "handled_accuracy": 0.876,
+    "pnl_hold_cents": -5889.0,
+    "pnl_watch_cents": -1858.5,
+    "pnl_gain_cents": 4030.5
+  },
+  "test_metrics": {
+    "bets": 4712,
+    "base_win_rate": 0.8565,
+    "exits": 431,
+    "saved": 253,
+    "shaken_out": 178,
+    "sell_precision": 0.587,
+    "loser_save_rate": 0.3743,
+    "handled_accuracy": 0.8725,
+    "pnl_hold_cents": -8372.6,
+    "pnl_watch_cents": -4384.7,
+    "pnl_gain_cents": 3987.9
+  },
+  "elapsed_s": 8.9
+}

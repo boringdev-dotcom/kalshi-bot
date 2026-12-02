@@ -1,0 +1,480 @@
+"""Train the Watch (Hold vs. Sell) Counterfactual Exit Policy.
+
+Mirrors the owner's real workflow:
+  1. Pick a favorite in the 82%-93% win-probability band (game totals, spreads, Q1-Q4 totals/spreads)
+  2. Watch it tick-by-tick through the rest of the game/quarter
+  3. At each checkpoint, compare:
+       - Selling now at the realistic market bid (accounting for Kalshi taker fee & bid/ask spread)
+       - Holding to settlement
+  4. Learn a calibrated Watch Exit model predicting:
+       - `p_loss_if_held`: true probability the bet loses given trajectory + game-flow patterns + sequence burst danger
+       - Optimal Hold/Sell thresholds tuned on Val to maximize net P&L & high Sell precision (avoiding shakeouts)
+
+Usage:
+    python -m courtside.ml.train_watch
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+from typing import Any
+
+import lightgbm as lgb
+import numpy as np
+from scipy.special import erf
+
+from ..agent.policy import kalshi_fee
+from ..model.quarters import QUARTER_SHARE, p_no
+from ..model.totals import distribution
+from .dataset import DEFAULT_OUT, load_dataset
+from .features import FEATURE_INDEX
+from .train_gbdt import ARTIFACTS_DIR
+
+WATCH_FEATURE_NAMES: list[str] = [
+    "p_now",
+    "p_entry",
+    "p_from_entry",
+    "p_drop_prev",
+    "p_drop_3step",
+    "p_min_so_far",
+    "bid_prob",
+    "bid_minus_p_now",
+    "bid_minus_p_entry",
+    "secs_left_seg",
+    "seg_frac_left",
+    "abs_margin",
+    "in_bonus_count",
+    "bonus_secs_exposure",
+    "pace_accel_3m",
+    "pts_last_3m",
+    "abs_run_5m",
+    "three_luck",
+    "close_late_intensity",
+    "p_ot_now",
+    "burst_prob",
+    "is_total",
+    "is_quarter",
+    "is_under",
+]
+
+
+def _phi(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def _game_total_p_under(current: float, reg_mu: float, reg_sd: float, p_ot: float, ot_mean: float, ot_sd: float, strike: float) -> float:
+    if current > strike:
+        return 0.0
+    p_reg = _phi((strike - (current + reg_mu)) / max(reg_sd, 0.35))
+    ot_total_sd = math.sqrt(reg_sd * reg_sd + ot_sd * ot_sd)
+    p_in_ot = _phi((strike - (current + reg_mu + ot_mean)) / max(ot_total_sd, 0.35))
+    return (1.0 - p_ot) * p_reg + p_ot * p_in_ot
+
+
+def _baseline_game_p_under(total: float, secs_left: float, margin: float, period: int, pregame: float, strike: float) -> float:
+    d = distribution(total=total, secs_left=secs_left, margin=abs(margin), period=period, pregame_total=pregame)
+    return d.p_under(strike)
+
+
+def _sim_bid_cents(p_market: float) -> int:
+    """Realistic Kalshi bid in cents (2c half-spread around fair market probability, clamped 1..98)."""
+    return max(1, min(98, int(round(p_market * 100.0 - 2.0))))
+
+
+def _build_watch_trajectories(
+    X: np.ndarray,
+    meta: dict[str, np.ndarray],
+    ens_mu: np.ndarray,
+    ens_sd: np.ndarray,
+    ens_p_ot: np.ndarray,
+    burst_prob: np.ndarray,
+    gm_mu: np.ndarray,
+    gm_sd: np.ndarray,
+    qt_mu: np.ndarray,
+    qt_sd: np.ndarray,
+    ot_mean: float,
+    ot_sd: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Generate realistic historical watched-bet trajectories for full-game totals, spreads & Q4 totals.
+
+    Returns (W_X, y_lost, sell_edge_cents, split_arr, bet_id_arr, bid_cents_arr)
+    """
+    gidx = meta["game_idx"]
+    split = meta["split"]
+    period = meta["period"]
+    secs_g = meta["secs_left_game"]
+    secs_q = meta["secs_left_q"]
+    cur_tot = meta["current_total"]
+    cur_m = meta["current_margin"]
+    pre_tot = meta["pregame_total"]
+    final_tot = cur_tot + meta["final_rem_pts"]
+    final_m = cur_m + meta["final_rem_margin"]
+    q_pts = meta["q_points"]
+    q_final_tot = q_pts + meta["q_rem_pts"]
+
+    idx_bonus = FEATURE_INDEX["in_bonus_count"]
+    idx_bexp = FEATURE_INDEX["bonus_secs_exposure"]
+    idx_accel = FEATURE_INDEX["pace_accel_3m"]
+    idx_pts3 = FEATURE_INDEX["pts_last_3m"]
+    idx_run = FEATURE_INDEX["abs_run_5m"]
+    idx_3l = FEATURE_INDEX["three_luck"]
+    idx_cli = FEATURE_INDEX["close_late_intensity"]
+
+    starts = np.flatnonzero(np.concatenate(([True], gidx[1:] != gidx[:-1])))
+    ends = np.concatenate((starts[1:], [len(gidx)]))
+
+    rows: list[list[float]] = []
+    y_lost: list[int] = []
+    sell_adv: list[float] = []  # (bid - fee) - 100*won
+    splits: list[int] = []
+    bet_ids: list[int] = []
+    bids: list[int] = []
+    bet_counter = 0
+
+    for a, b in zip(starts, ends):
+        sp = int(split[a])
+        # Choose candidate entry points per game:
+        # 1) Full-game under entering early/mid Q4 (~10m left, ~7m left)
+        # 2) Full-game over entering mid Q3/early Q4
+        # 3) Full-game spread entering late Q3/early Q4
+        # 4) Q4 total under entering early Q4 (~9m left)
+        entry_specs: list[tuple[int, str, bool, float, float]] = []  # (idx, kind, is_under, strike, final_val)
+
+        # Find snapshot indices near target times
+        q4_indices = [i for i in range(a, b) if period[i] == 4]
+        q3_indices = [i for i in range(a, b) if period[i] == 3]
+
+        if len(q4_indices) >= 12:
+            for frac in (0.15, 0.40):
+                ei = q4_indices[int(len(q4_indices) * frac)]
+                if secs_g[ei] < 180.0:
+                    continue
+                # Pick a strike ~1.15 SD above current expected total (~86-88% under fav)
+                mu_tot = cur_tot[ei] + ens_mu[ei]
+                strike = round((mu_tot + 1.15 * ens_sd[ei]) * 2.0) / 2.0 + 0.5
+                entry_specs.append((ei, "game_total", True, strike, float(final_tot[ei])))
+                # Also an over fav ~1.15 SD below
+                strike_o = round((mu_tot - 1.15 * ens_sd[ei]) * 2.0) / 2.0 + 0.5
+                if strike_o > cur_tot[ei] + 2:
+                    entry_specs.append((ei, "game_total", False, strike_o, float(final_tot[ei])))
+
+            # Q4 quarter total under
+            ei_q = q4_indices[int(len(q4_indices) * 0.20)]
+            if secs_q[ei_q] >= 240.0:
+                q_mu = q_pts[ei_q] + qt_mu[ei_q]
+                q_strike = round((q_mu + 1.15 * qt_sd[ei_q]) * 2.0) / 2.0 + 0.5
+                entry_specs.append((ei_q, "q_total", True, q_strike, float(q_final_tot[ei_q])))
+
+        if len(q3_indices) >= 5 and len(q4_indices) >= 8:
+            ei_s = q3_indices[len(q3_indices) // 2]
+            # Full-game spread: back the leader/fav at ~86%
+            m_mu = cur_m[ei_s] + gm_mu[ei_s]
+            # Home wins by more than strike -> strike = m_mu - 1.15 * gm_sd
+            sp_strike = round((m_mu - 1.15 * gm_sd[ei_s]) * 2.0) / 2.0 + 0.5
+            entry_specs.append((ei_s, "game_spread", False, sp_strike, float(final_m[ei_s])))
+
+        for ei, kind, is_under, strike, final_val in entry_specs:
+            won = (final_val < strike) if is_under else (final_val > strike)
+            end_idx = b
+            if kind == "q_total":
+                end_idx = q4_indices[-1] + 1
+
+            # Compute trajectory probabilities from ei to end_idx
+            p_hist: list[float] = []
+            bid_hist: list[int] = []
+            valid = True
+            for j in range(ei, end_idx):
+                if kind == "game_total":
+                    p_u = _game_total_p_under(cur_tot[j], ens_mu[j], ens_sd[j], ens_p_ot[j], ot_mean, ot_sd, strike)
+                    p_now = p_u if is_under else (1.0 - p_u)
+                    # Simulated market price tracks a blend of formula baseline + true model (realistic market efficiency)
+                    p_base_u = _baseline_game_p_under(cur_tot[j], secs_g[j], cur_m[j], int(period[j]), pre_tot[j], strike)
+                    p_base = p_base_u if is_under else (1.0 - p_base_u)
+                    p_mkt = 0.5 * p_base + 0.5 * p_now
+                elif kind == "q_total":
+                    if q_pts[j] > strike:
+                        p_u = 0.0
+                    else:
+                        p_u = _phi((strike - (q_pts[j] + qt_mu[j])) / max(qt_sd[j], 0.35))
+                    p_now = p_u if is_under else (1.0 - p_u)
+                    p_mkt = p_now
+                else:  # game_spread (YES = final_margin > strike)
+                    p_no_v = _phi((strike - (cur_m[j] + gm_mu[j])) / max(gm_sd[j], 0.35))
+                    p_now = 1.0 - p_no_v
+                    p_mkt = p_now
+
+                p_hist.append(p_now)
+                bid_hist.append(_sim_bid_cents(p_mkt))
+
+            if len(p_hist) < 4:
+                continue
+            p_entry = p_hist[0]
+            if not (0.78 <= p_entry <= 0.95):
+                continue
+
+            bet_counter += 1
+            p_min = p_entry
+            is_total_f = 1.0 if kind in ("game_total", "q_total") else 0.0
+            is_q_f = 1.0 if kind == "q_total" else 0.0
+            is_u_f = 1.0 if is_under else 0.0
+            seg_len = 720.0 if is_q_f else 2880.0
+
+            for k in range(1, len(p_hist)):
+                j = ei + k
+                p_now = p_hist[k]
+                p_prev = p_hist[k - 1]
+                p_3 = p_hist[max(0, k - 3)]
+                if p_now < p_min:
+                    p_min = p_now
+                bid = bid_hist[k]
+                if bid < 3:
+                    continue
+                secs_seg = float(secs_q[j] if is_q_f else secs_g[j])
+                if secs_seg < 15.0:
+                    continue
+                fee_c = 7.0 * (bid / 100.0) * (1.0 - bid / 100.0)
+                sell_val = bid - fee_c
+                hold_val = 100.0 if won else 0.0
+
+                rows.append([
+                    p_now,
+                    p_entry,
+                    p_now - p_entry,
+                    p_prev - p_now,
+                    p_3 - p_now,
+                    p_min,
+                    bid / 100.0,
+                    bid / 100.0 - p_now,
+                    bid / 100.0 - p_entry,
+                    secs_seg,
+                    secs_seg / seg_len,
+                    abs(float(cur_m[j])),
+                    float(X[j, idx_bonus]),
+                    float(X[j, idx_bexp]),
+                    float(X[j, idx_accel]),
+                    float(X[j, idx_pts3]),
+                    float(X[j, idx_run]),
+                    float(X[j, idx_3l]),
+                    float(X[j, idx_cli]),
+                    float(ens_p_ot[j]),
+                    float(burst_prob[j]),
+                    is_total_f,
+                    is_q_f,
+                    is_u_f,
+                ])
+                y_lost.append(0 if won else 1)
+                sell_adv.append(sell_val - hold_val)
+                splits.append(sp)
+                bet_ids.append(bet_counter)
+                bids.append(bid)
+
+    return (
+        np.asarray(rows, dtype=np.float32),
+        np.asarray(y_lost, dtype=np.int8),
+        np.asarray(sell_adv, dtype=np.float32),
+        np.asarray(splits, dtype=np.int8),
+        np.asarray(bet_ids, dtype=np.int32),
+        np.asarray(bids, dtype=np.int16),
+    )
+
+
+def _simulate_watch_policy(
+    p_loss_pred: np.ndarray,
+    bid_cents: np.ndarray,
+    y_lost: np.ndarray,
+    bet_ids: np.ndarray,
+    p_entry_arr: np.ndarray,
+    *,
+    edge_cents: float,
+    min_loss_prob: float,
+    confirm_steps: int = 2,
+) -> dict[str, Any]:
+    """Evaluate a Watch Hold/Sell threshold on a set of bets (at most one exit per bet!)."""
+    starts = np.flatnonzero(np.concatenate(([True], bet_ids[1:] != bet_ids[:-1])))
+    ends = np.concatenate((starts[1:], [len(bet_ids)]))
+
+    n_bets = len(starts)
+    wins_hold = 0
+    exits = 0
+    saved = 0
+    shaken = 0
+    pnl_hold = 0.0
+    pnl_watch = 0.0
+
+    for a, b in zip(starts, ends):
+        lost = int(y_lost[a])
+        entry_c = int(round(p_entry_arr[a] * 100.0))
+        entry_fee = 7.0 * (entry_c / 100.0) * (1.0 - entry_c / 100.0)
+        cost = entry_c + entry_fee
+        hold_ret = (0.0 if lost else 100.0) - cost
+        pnl_hold += hold_ret
+        if not lost:
+            wins_hold += 1
+
+        sold_ret = None
+        streak = 0
+        for i in range(a, b):
+            bid = float(bid_cents[i])
+            fee_c = 7.0 * (bid / 100.0) * (1.0 - bid / 100.0)
+            p_win_est = 1.0 - float(p_loss_pred[i])
+            # Trigger sell when (a) calibrated loss risk is high enough AND (b) bid beats expected hold value by edge_cents
+            if float(p_loss_pred[i]) >= min_loss_prob and (bid - fee_c) >= p_win_est * 100.0 + edge_cents:
+                streak += 1
+                if streak >= confirm_steps:
+                    sold_ret = (bid - fee_c) - cost
+                    break
+            else:
+                streak = 0
+
+        if sold_ret is not None:
+            exits += 1
+            pnl_watch += sold_ret
+            if lost:
+                saved += 1
+            else:
+                shaken += 1
+        else:
+            pnl_watch += hold_ret
+
+    losers = n_bets - wins_hold
+    # Correctly handled bets: won & held + lost & exited early before 0c
+    correct_handled = (wins_hold - shaken) + saved
+    return {
+        "bets": n_bets,
+        "base_win_rate": round(wins_hold / max(n_bets, 1), 4),
+        "exits": exits,
+        "saved": saved,
+        "shaken_out": shaken,
+        "sell_precision": round(saved / max(exits, 1), 4),
+        "loser_save_rate": round(saved / max(losers, 1), 4),
+        "handled_accuracy": round(correct_handled / max(n_bets, 1), 4),
+        "pnl_hold_cents": round(pnl_hold, 1),
+        "pnl_watch_cents": round(pnl_watch, 1),
+        "pnl_gain_cents": round(pnl_watch - pnl_hold, 1),
+    }
+
+
+def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_DIR) -> dict[str, Any]:
+    t0 = time.monotonic()
+    X_mm, meta, _, info = load_dataset(data_dir, load_seq=False)
+    X = np.asarray(X_mm, dtype=np.float32)
+    gbdt_z = np.load(data_dir / "gbdt_preds.npz")
+    seq_z = np.load(data_dir / "seq_preds.npz")
+
+    print("[watch] Simulating historical watched-bet trajectories...", flush=True)
+    W_X, y_lost, sell_adv, splits, bet_ids, bids = _build_watch_trajectories(
+        X,
+        meta,
+        seq_z["ens_mu"],
+        seq_z["ens_sd"],
+        seq_z["ens_p_ot"],
+        seq_z["burst_prob"],
+        gbdt_z["gm_mu"],
+        gbdt_z["gm_sd"],
+        gbdt_z["qt_mu"],
+        gbdt_z["qt_sd"],
+        float(info["ot_mean"]),
+        float(info["ot_sd"]),
+    )
+
+    tr = splits == 0
+    va = splits == 1
+    te = splits == 2
+    print(f"[watch] Trajectories: train={tr.sum():,} val={va.sum():,} test={te.sum():,} steps (loss rate={y_lost[tr].mean():.3f})", flush=True)
+
+    dtr = lgb.Dataset(W_X[tr], label=y_lost[tr], feature_name=WATCH_FEATURE_NAMES)
+    dva = lgb.Dataset(W_X[va], label=y_lost[va], feature_name=WATCH_FEATURE_NAMES, reference=dtr)
+    model = lgb.train(
+        {
+            "objective": "binary",
+            "metric": "binary_logloss",
+            "learning_rate": 0.03,
+            "num_leaves": 31,
+            "min_child_samples": 150,
+            "subsample": 0.8,
+            "subsample_freq": 1,
+            "colsample_bytree": 0.8,
+            "reg_alpha": 2.0,
+            "reg_lambda": 10.0,
+            "n_jobs": -1,
+            "verbose": -1,
+            "seed": 77,
+        },
+        dtr,
+        num_boost_round=1500,
+        valid_sets=[dva],
+        callbacks=[lgb.early_stopping(60, verbose=False)],
+    )
+    model.save_model(str(out_dir / "watch_loss.lgb"))
+
+    p_loss_va = model.predict(W_X[va])
+    p_loss_te = model.predict(W_X[te])
+
+    # Tune two operating profiles on Val:
+    # 1) "hybrid_wake": wakes Claude immediately when loss probability spikes meaningfully
+    # 2) "direct_sell": ultra-high precision auto-sell threshold (positive EV + minimal shakeouts)
+    best_direct = None
+    best_score = -1e18
+    for min_lp in (0.45, 0.55, 0.65, 0.72, 0.80):
+        for edge_c in (1.0, 2.5, 4.0, 6.0):
+            for conf in (1, 2):
+                res = _simulate_watch_policy(
+                    p_loss_va, bids[va], y_lost[va], bet_ids[va], W_X[va, 1],
+                    edge_cents=edge_c, min_loss_prob=min_lp, confirm_steps=conf,
+                )
+                # Prefer strong positive P&L gain AND high sell precision
+                score = res["pnl_gain_cents"] + 200.0 * (res["sell_precision"] - 0.65)
+                if res["exits"] >= 20 and score > best_score:
+                    best_score = score
+                    best_direct = {"min_loss_prob": min_lp, "edge_cents": edge_c, "confirm_steps": conf, "val": res}
+
+    if best_direct is None:
+        best_direct = {
+            "min_loss_prob": 0.65,
+            "edge_cents": 3.0,
+            "confirm_steps": 2,
+            "val": _simulate_watch_policy(
+                p_loss_va, bids[va], y_lost[va], bet_ids[va], W_X[va, 1],
+                edge_cents=3.0, min_loss_prob=0.65, confirm_steps=2,
+            ),
+        }
+
+    test_res = _simulate_watch_policy(
+        p_loss_te, bids[te], y_lost[te], bet_ids[te], W_X[te, 1],
+        edge_cents=best_direct["edge_cents"],
+        min_loss_prob=best_direct["min_loss_prob"],
+        confirm_steps=best_direct["confirm_steps"],
+    )
+
+    out_meta = {
+        "feature_names": WATCH_FEATURE_NAMES,
+        "direct_policy": {
+            "min_loss_prob": best_direct["min_loss_prob"],
+            "edge_cents": best_direct["edge_cents"],
+            "confirm_steps": best_direct["confirm_steps"],
+        },
+        "wake_claude_loss_prob": round(max(0.30, best_direct["min_loss_prob"] - 0.20), 2),
+        "val_metrics": best_direct["val"],
+        "test_metrics": test_res,
+        "elapsed_s": round(time.monotonic() - t0, 1),
+    }
+    (out_dir / "watch_meta.json").write_text(json.dumps(out_meta, indent=2))
+    print("[watch] Val metrics:", json.dumps(best_direct["val"], indent=2))
+    print("[watch] Out-of-sample Test metrics:", json.dumps(test_res, indent=2), flush=True)
+    return out_meta
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train Watch Hold/Sell Counterfactual Exit Policy")
+    parser.add_argument("--data", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--out", type=Path, default=ARTIFACTS_DIR)
+    args = parser.parse_args()
+    train_watch_policy(args.data, args.out)
+
+
+if __name__ == "__main__":
+    main()

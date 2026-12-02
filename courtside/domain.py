@@ -141,6 +141,8 @@ class Game:
     context: Optional[dict[str, Any]] = None
     # Every play so far (see patterns.play_lines). For the agent and the archive, not sent to the UI.
     plays: list[dict[str, Any]] = field(default_factory=list)
+    # Latest ML ensemble prediction for this tick (transient; not sent over WebSocket).
+    ml_pred: Optional[Any] = None
 
     @property
     def label(self) -> str:
@@ -255,11 +257,14 @@ class Game:
 
     def to_dict(self) -> dict[str, Any]:
         plays, self.plays = self.plays, []  # do not deep-copy hundreds of plays every tick
+        ml_pred, self.ml_pred = self.ml_pred, None
         try:
             d = asdict(self)
         finally:
             self.plays = plays
+            self.ml_pred = ml_pred
         d.pop("plays")
+        d.pop("ml_pred", None)
         d.pop("clock_seconds")
         d.pop("spreads")  # served with the game detail, like the quarter markets
         d.pop("quarter_markets")  # heavy: served with the game detail, not on every tick

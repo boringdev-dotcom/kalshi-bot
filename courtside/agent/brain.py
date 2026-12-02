@@ -92,7 +92,7 @@ FAVS_ASK = """The owner pressed "Show favs" on this game. Go through every candi
 A pick must meet all of these:
 - Your confidence that the side wins is between 85% and 90%. Not higher: above 90% the price leaves almost nothing to win. Not lower: the owner wants likely winners.
 - Its ask is below your confidence in cents (confidence 88% means you would pay at most 87c), so it is profitable at the current price.
-- Your confidence is your own judgement from everything in the briefing: the model's probability, the price, the score and clock, the play-by-play or commentary, fouls, cards, who is on the floor, pace, how a close finish plays out. In soccer also weigh run_of_play (who has been on top in the last 15 minutes against the 15 before), substitutions and lineups, standout players, and form, table position and head-to-head; the soccer model sees none of these. Do not just copy the model; say so in the reason when you differ from it by more than a few points.
+- Your confidence is your own judgement from everything in the briefing: the model's probability, the price, the score and clock, the play-by-play or commentary, fouls, cards, who is on the floor, pace, how a close finish plays out. For live NBA games, `model_p`, `ml_pattern_drivers`, and `ml_3min_burst_danger` come from a calibrated historical ML ensemble (LightGBM + Play-by-Play Sequence Net trained on 5,500+ NBA games); respect its calibration and learned pattern drivers, and adjust mainly for qualitative context it cannot see (injuries, coach challenges, specific matchups, sudden lineup shifts). In soccer also weigh run_of_play (who has been on top in the last 15 minutes against the 15 before), substitutions and lineups, standout players, and form, table position and head-to-head; the soccer model sees none of these. Do not just copy the model blindly; say so in the reason when you differ from it by more than a few points.
 
 Pick only from the candidate ids given. Several picks are fine (aim for up to 6, best first); none is a fine answer when nothing honestly fits the band. Avoid near-duplicates (two strikes on the same total) unless both are genuinely good, and say which you prefer. Each reason is one short sentence (under 25 words) a trader can act on. The summary is one or two sentences on the game state and what drove the picks."""
 
@@ -122,7 +122,7 @@ WATCH_ASK = """The owner placed the bet below themselves and asked you to watch 
 
 Think in money, not feelings. Selling now gets the bid (`sell_now` says what that pays back). Holding is worth your honest chance that this side wins, times 100 cents. Sell when your honest chance is clearly below the bid, meaning what is left is better taken than gambled. Hold when it is clearly above. When it is close, lean towards holding unless the game is still moving against the bet.
 
-Your honest chance is your own judgement, not the model's number. The model sees the score, the clock and the pace; you can see what it cannot. In basketball: runs and who answered them, foul trouble and the bonus, who is on the floor, a starter hurt or benched, garbage time, a team that has stopped defending, late fouling to extend a close game, overtime risk. In soccer: the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, a keeper making saves. Read the recent plays or commentary, not just the summary numbers.
+Your honest chance is your own judgement, combining the calibrated ML pattern read with what is happening on the floor. For live NBA games, `ml_watch_read` (when present) comes from a counterfactual Hold/Sell model trained on 5,500+ NBA games and gives its calibrated win chance (`p_win`), bid edge vs. holding (`bid_edge_cents`), 3-minute burst danger (`burst_prob`), and top pattern drivers; use it as your quantitative anchor and verify against the recent plays (runs and who answered them, foul trouble and the bonus, who is on the floor, a starter hurt or benched, garbage time, late fouling, overtime risk). In soccer: the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, a keeper making saves. Read the recent plays or commentary, not just the summary numbers.
 
 Do not sell on noise. One basket, one quiet stretch or one price twitch is not a reason. The owner chose this bet and wants it held unless it has truly turned. Do not sell a bet you still rate well above the bid just to lock in a small profit or limit a small loss.
 
@@ -424,6 +424,8 @@ class Brain:
             "full_game_spreads": rung_rows([r for r in game.spreads if r.yes_ask and 8 <= r.yes_ask <= 92], 14),
             "risk": {"level": game.risk.level, "flags": game.risk.flags},
             "on_the_floor": [{"text": n["text"], "pushes_scoring": n["lean"]} for n in ctx.get("notes", [])],
+            "ml_pattern_drivers": ctx.get("ml_drivers") or [],
+            "ml_3min_burst_danger": ctx.get("ml_burst_prob"),
             "team_fouls_this_period": [{"team": t["abbr"], "fouls": t["fouls"], "next_foul_is_free_throws": t["penalty"],
                                          "points_last_5_min": t["last5"], "starters_on_floor": t["starters_on"]} for t in ctx.get("teams", [])],
             "out_tonight": ctx.get("out", []),

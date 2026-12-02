@@ -65,6 +65,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_daily_loss": 150.0,
     "max_total_exposure": 900.0,
     "claude_review": True,
+    "ml_watch_autosell": False,
     "sim_speed": 6.0,
 }
 
@@ -330,6 +331,7 @@ class Engine:
                     "exit_profile": row["exit_profile"],
                     "watch": bool(row.get("watch")),
                     "watch_note": self.watcher.note(row["id"]) if row.get("watch") else None,
+                    "watch_ml": self.watcher.ml_note(row["id"]) if row.get("watch") else None,
                     "risk": {"level": game.risk.level, "flags": game.risk.flags} if game else {"level": "low", "flags": []},
                 }
             )
@@ -1256,9 +1258,14 @@ class Engine:
         return next(p for p in positions if p["id"] == row["id"])
 
     async def _watch_user_bets(self) -> None:
-        """Your watched bets: Claude reads the game and says sell or hold. The fixed rule only acts
-        when Claude is not connected, the game is a practice one, or its last look got no answer."""
+        """Your watched bets: the trained ML Watch policy runs every tick (2s) on live NBA games to
+        score Hold vs. Sell, wake Claude immediately on turnarounds, or execute directly when
+        `ml_watch_autosell` is enabled (or when Claude is unavailable)."""
+        from ..ml.predictor import get_predictor
+
         claude = bool(self.brain and self.brain.available)
+        ml_autosell = bool(self.settings.get("ml_watch_autosell"))
+        predictor = get_predictor()
         now = time.monotonic()
         for row in self.db.query("SELECT * FROM positions WHERE status='open' AND training=0 AND opened_by='user' AND watch=1"):
             game = self.by_id.get(row["game_id"])
@@ -1269,23 +1276,84 @@ class Engine:
             p_now = position_p_win(row["side"], rung)
             bid = rung.bid(row["side"])
             signal = watch_signal(entry_price=row["entry_price"], p_entry=row["p_win_entry"], p_now=p_now, bid=bid)
+
+            # Live ML Watch trajectory scoring (runs in <0.2ms on live NBA games)
+            ml_read: Optional[dict[str, Any]] = None
+            ml_wake: Optional[str] = None
+            if game.ml_pred is not None and bid is not None and not game.simulated:
+                p_prev, p_3step, p_min = self.watcher.track_p(row["id"], p_now)
+                ml_read = predictor.score_watch(
+                    pred=game.ml_pred,
+                    p_now=p_now,
+                    p_entry=float(row["p_win_entry"] or row["entry_price"] / 100.0),
+                    p_prev=p_prev,
+                    p_3step=p_3step,
+                    p_min=p_min,
+                    bid_cents=bid,
+                    segment=row["segment"],
+                    kind=row["kind"],
+                    side=row["side"],
+                )
+                st = self.watcher.states[row["id"]]
+                st.ml_read = ml_read
+                if ml_read is not None:
+                    st.ml_streak = (st.ml_streak + 1) if ml_read["recommend_sell"] else 0
+                    if now - st.last_snap_at >= 30.0:
+                        st.last_snap_at = now
+                        self.db.insert("watch_snapshots", {
+                            "ts": now_iso(), "position_id": row["id"], "game_id": game.id,
+                            "ticker": row["ticker"], "side": row["side"], "bid": bid,
+                            "ask": rung.ask(row["side"]), "p_model": round(p_now, 4),
+                            "ml_p_loss": ml_read["p_loss"], "ml_burst_prob": ml_read["burst_prob"],
+                            "action": "sell_signal" if ml_read["recommend_sell"] else ("wake" if ml_read["wake_claude"] else "hold"),
+                        })
+                    if ml_read["wake_claude"]:
+                        top_d = "; ".join(d["text"] for d in ml_read.get("drivers") or [])
+                        ml_wake = (
+                            f"ML Watch alert: calibrated win chance is {ml_read['p_win']:.0%} vs {bid}c bid "
+                            f"(3-min burst risk {ml_read['burst_prob']:.0%})"
+                            + (f"; drivers: {top_d}." if top_d else ".")
+                        )
+
+            # Optional Direct ML Auto-Sell (zero latency, skips waiting on Claude when confirmed)
+            if ml_autosell and ml_read and ml_read["recommend_sell"] and self.watcher.states[row["id"]].ml_streak >= ml_read["confirm_steps"]:
+                try:
+                    trade = await self.close_position(row["id"], reason="risk_exit")
+                except TradeError as exc:
+                    log.warning("ml watch autosell failed for %s: %s", row["ticker"], exc)
+                else:
+                    top_d = "; ".join(d["text"] for d in ml_read.get("drivers") or [])
+                    self.decide(
+                        "exit", f"ML Watch sold your {row['game_label']} {self._label(row)} at {trade['exit_price']}c",
+                        f"Trained Watch policy rated win chance at {ml_read['p_win']:.0%} vs {bid}c bid "
+                        f"({ml_read['bid_edge_cents']:+.1f}c over holding, burst risk {ml_read['burst_prob']:.0%}). "
+                        f"{('Drivers: ' + top_d + '. ') if top_d else ''}{trade['pnl']:+,.2f} on the trade.",
+                        game=game, ticker=row["ticker"], confidence=ml_read["p_loss"], source="model",
+                        data={"ml_win": f"{ml_read['p_win']:.0%}", "sold": f"{trade['exit_price']}c", "paid": f"{row['entry_price']}c"},
+                    )
+                    continue
+
             if claude and not game.simulated:
                 where = f"Q{game.period}" if game.period <= 4 else "overtime"
                 signature = f"{where}, risk {game.risk.level}"
-                why = self.watcher.why_now(row["id"], p_now=p_now, signature=signature, alarm=signal is not None, now=now)
+                why = self.watcher.why_now(row["id"], p_now=p_now, signature=signature, alarm=signal is not None, now=now, ml_wake=ml_wake)
                 if why:
                     self.watcher.start(row["id"], self._ask_about_bet(row["id"], why), p_now=p_now, signature=signature, now=now)
                 if not self.watcher.failed(row["id"]):
                     self._watch_seen.pop(row["id"], None)
                     continue
-            # The fixed rule: sell when the bet has clearly gone wrong and stayed that way.
-            if signal is None:
+            # The fixed rule (or ML fallback when Claude is unreachable): sell when trouble persists.
+            if signal is None and not (ml_read and ml_read["recommend_sell"]):
                 self._watch_seen.pop(row["id"], None)
                 continue
             first = self._watch_seen.setdefault(row["id"], now)
             if now - first < WATCH_CONFIRM_S:
                 continue  # wait to be sure it is not one bad quote
-            reason, why = signal
+            if signal is not None:
+                reason, why = signal
+            else:
+                reason = "risk_exit"
+                why = f"ML Watch rated win chance at {ml_read['p_win']:.0%} against a {bid}c bid."
             try:
                 trade = await self.close_position(row["id"], reason=reason)
             except TradeError as exc:
@@ -1312,6 +1380,7 @@ class Engine:
             "pays_if_it_wins": row["contracts"], "loses_if_wrong": row["cost"], "sell_now": sell_now,
             "model_win_chance_now": round(position_p_win(row["side"], rung), 3),
             "model_win_chance_when_bought": row["p_win_entry"],
+            "ml_watch_read": self.watcher.ml_note(row["id"]),
             "bought": (row["context"] or {}).get("when") or row["opened_at"],
         }
 

@@ -310,6 +310,9 @@ def parse_espn(data: dict[str, Any], fix_abbr: dict[str, str]) -> Snapshot:
             "away": int(play.get("awayScore") or 0),
             "home": int(play.get("homeScore") or 0),
             "points": int(play.get("scoreValue") or 0) if play.get("scoringPlay") else 0,
+            "kind": kind,
+            "shooting": bool(play.get("shootingPlay")),
+            "pts_att": int(play["pointsAttempted"]) if play.get("pointsAttempted") is not None else None,
         })
         if play.get("scoringPlay") and team:
             snap.scoring.append((elapsed_at(period, clock), team, int(play.get("scoreValue") or 0)))

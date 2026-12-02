@@ -9,7 +9,7 @@ for the app. The fixed rule in policy.watch_signal only steps in when Claude can
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Optional
 
 MIN_GAP_S = 45.0  # never ask about the same bet more often than this
@@ -27,13 +27,39 @@ class WatchState:
     task: Optional[asyncio.Task] = None
     note: Optional[dict[str, Any]] = None  # Claude's last read, shown on the bet
     failed: bool = False  # the last look got no answer, so the fixed rule is on duty
+    # Live ML trajectory tracking for the trained Watch Hold/Sell model
+    p_history: list[float] = field(default_factory=list)
+    p_min: Optional[float] = None
+    ml_streak: int = 0
+    ml_read: Optional[dict[str, Any]] = None
+    last_snap_at: float = -1e9
 
 
 class BetWatcher:
     def __init__(self) -> None:
         self.states: dict[int, WatchState] = {}
 
-    def why_now(self, bet_id: int, *, p_now: Optional[float], signature: str, alarm: bool, now: float) -> Optional[str]:
+    def track_p(self, bet_id: int, p_now: float) -> tuple[float, float, float]:
+        """Update win-probability trajectory for `bet_id`; returns (p_prev, p_3step, p_min)."""
+        st = self.states.setdefault(bet_id, WatchState())
+        p_prev = st.p_history[-1] if st.p_history else p_now
+        p_3step = st.p_history[-3] if len(st.p_history) >= 3 else (st.p_history[0] if st.p_history else p_now)
+        st.p_history.append(p_now)
+        if len(st.p_history) > 30:
+            st.p_history = st.p_history[-30:]
+        st.p_min = p_now if st.p_min is None else min(st.p_min, p_now)
+        return p_prev, p_3step, st.p_min
+
+    def why_now(
+        self,
+        bet_id: int,
+        *,
+        p_now: Optional[float],
+        signature: str,
+        alarm: bool,
+        now: float,
+        ml_wake: Optional[str] = None,
+    ) -> Optional[str]:
         """Why Claude should look at this bet now, or None if it is not time."""
         st = self.states.setdefault(bet_id, WatchState())
         if st.task is not None and not st.task.done():
@@ -46,6 +72,8 @@ class BetWatcher:
         reasons = []
         if alarm:
             reasons.append("Alarm: the price and the model have both moved hard against this bet.")
+        if ml_wake:
+            reasons.append(ml_wake)
         if signature != st.signature:
             reasons.append(f"The game changed: now {signature} (was {st.signature}).")
         if p_now is not None and st.p_at_review is not None and st.p_at_review - p_now >= SLIDE:
@@ -53,6 +81,10 @@ class BetWatcher:
         if reasons:
             return " ".join(reasons)
         return "Routine check." if since >= st.every else None
+
+    def ml_note(self, bet_id: int) -> Optional[dict[str, Any]]:
+        st = self.states.get(bet_id)
+        return st.ml_read if st else None
 
     def start(self, bet_id: int, job: Awaitable[Any], *, p_now: Optional[float], signature: str, now: float) -> None:
         st = self.states.setdefault(bet_id, WatchState())

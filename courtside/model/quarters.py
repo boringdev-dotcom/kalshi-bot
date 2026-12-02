@@ -54,6 +54,14 @@ def project_quarter(game: Game, q: int) -> Optional[dict[str, float]]:
     status = game.quarter_status(q)
     if status == "final":
         return None
+    pred = getattr(game, "ml_pred", None)
+    if pred is not None and status == "live" and pred.q_period == q:
+        return {
+            "total_mean": pred.q_total_mean,
+            "total_sd": pred.q_total_sd,
+            "margin_mean": pred.q_margin_mean,
+            "margin_sd": pred.q_margin_sd,
+        }
     secs = game.quarter_seconds_left(q)
     home_pts, away_pts = game.quarter_points(q)
 
@@ -114,6 +122,12 @@ def project_game_margin(game: Game) -> Optional[dict[str, float]]:
     """
     if game.state == "final":
         return None
+    pred = getattr(game, "ml_pred", None)
+    if pred is not None and game.state == "live" and 1 <= game.period <= 4:
+        return {
+            "margin_mean": pred.game_margin_mean,
+            "margin_sd": pred.game_margin_sd,
+        }
     secs = game.seconds_remaining if game.period <= 4 else max(game.clock_seconds, 0.0)
     now = game.home.score - game.away.score if game.state == "live" else 0
     return {

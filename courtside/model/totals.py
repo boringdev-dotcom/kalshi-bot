@@ -234,11 +234,47 @@ def implied_total(ladder: list[Rung]) -> Optional[float]:
     return None
 
 
+ML_MARKET_BLEND = 0.35  # gentler blend toward live sportsbook when trained ML pattern model is active
+
+
+def ml_distribution(game: Game, pred: Any) -> TotalDist:
+    """Build `TotalDist` from the trained NBA pattern ensemble (LightGBM + PBP Sequence Net)."""
+    reg_mu = game.total + pred.reg_rem_mean
+    reg_sd = pred.reg_rem_sd
+    p_ot = pred.p_ot
+    ot_sd = math.sqrt(reg_sd**2 + pred.ot_sd**2)
+    elapsed = max(game.elapsed, 1.0)
+    pace = game.total / elapsed * REG_SECONDS
+    dist = TotalDist(
+        [
+            (1.0 - p_ot, reg_mu, reg_sd),
+            (p_ot, reg_mu + pred.ot_mean, ot_sd),
+        ],
+        p_ot,
+        float(game.total),
+        pace,
+    )
+    line = game.fanduel.total_line if (game.fanduel and game.fanduel.live) else None
+    if line is not None and game.seconds_remaining > 0:
+        dist = dist.shifted(ML_MARKET_BLEND * (line - dist.mean))
+    return dist
+
+
 def refresh_game(game: Game) -> Optional[TotalDist]:
     """Recompute projection, risk and ladder pricing for a game."""
+    from ..ml.predictor import get_predictor
     from .quarters import price_game_spreads, refresh_quarters  # here to avoid a circular import
 
-    dist = game_distribution(game)
+    pred = get_predictor().predict_game(game)
+    game.ml_pred = pred
+    if pred is not None:
+        dist = ml_distribution(game, pred)
+        if game.context is None:
+            game.context = {"source": "ml", "notes": [], "teams": [], "players": [], "out": []}
+        game.context["ml_drivers"] = pred.drivers
+        game.context["ml_burst_prob"] = round(pred.burst_prob, 3)
+    else:
+        dist = game_distribution(game)
     game.projection = dist.projection() if dist else None
     game.risk = assess_risk(game, dist)
     price_ladder(game, dist)
