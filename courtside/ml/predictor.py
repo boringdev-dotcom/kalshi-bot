@@ -23,8 +23,8 @@ from .features import (
     TeamPriorState,
     extract_live,
 )
-from .train_gbdt import ARTIFACTS_DIR
-from .train_watch import WATCH_FEATURE_NAMES
+
+ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
 
 log = logging.getLogger(__name__)
 
