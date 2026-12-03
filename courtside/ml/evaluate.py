@@ -236,35 +236,50 @@ def evaluate(data_dir: Path = DEFAULT_OUT, art_dir: Path = ARTIFACTS_DIR) -> dic
     qt_y_u = (y_qt[:, None] < qt_strikes).astype(np.float32)
     qt_base_p = _phi((qt_strikes - b_qt_mu[:, None]) / b_qt_sd[:, None])
     qt_gbdt_p = _phi((qt_strikes - gbdt["qt_mu"][te_idx, None]) / gbdt["qt_sd"][te_idx, None])
+    qt_ens_mu = seq["ens_qt_mu"][te_idx] if "ens_qt_mu" in seq.files else gbdt["qt_mu"][te_idx]
+    qt_ens_sd = seq["ens_qt_sd"][te_idx] if "ens_qt_sd" in seq.files else gbdt["qt_sd"][te_idx]
+    qt_ens_p = _phi((qt_strikes - qt_ens_mu[:, None]) / qt_ens_sd[:, None])
 
     qm_strikes = b_qm_mu[:, None] + q_off[None, :]
     qm_y_u = (y_qm[:, None] < qm_strikes).astype(np.float32)
     qm_base_p = _phi((qm_strikes - b_qm_mu[:, None]) / b_qm_sd[:, None])
     qm_gbdt_p = _phi((qm_strikes - gbdt["qm_mu"][te_idx, None]) / gbdt["qm_sd"][te_idx, None])
+    qm_ens_mu = seq["ens_qm_mu"][te_idx] if "ens_qm_mu" in seq.files else gbdt["qm_mu"][te_idx]
+    qm_ens_sd = seq["ens_qm_sd"][te_idx] if "ens_qm_sd" in seq.files else gbdt["qm_sd"][te_idx]
+    qm_ens_p = _phi((qm_strikes - qm_ens_mu[:, None]) / qm_ens_sd[:, None])
 
     gm_strikes = b_gm_mu[:, None] + np.array([-8.0, -3.0, 3.0, 8.0], dtype=np.float32)[None, :]
     gm_y_u = (y_gm[:, None] < gm_strikes).astype(np.float32)
     gm_base_p = _phi((gm_strikes - b_gm_mu[:, None]) / b_gm_sd[:, None])
     gm_gbdt_p = _phi((gm_strikes - gbdt["gm_mu"][te_idx, None]) / gbdt["gm_sd"][te_idx, None])
+    gm_ens_mu = seq["ens_gm_mu"][te_idx] if "ens_gm_mu" in seq.files else gbdt["gm_mu"][te_idx]
+    gm_ens_sd = seq["ens_gm_sd"][te_idx] if "ens_gm_sd" in seq.files else gbdt["gm_sd"][te_idx]
+    gm_ens_p = _phi((gm_strikes - gm_ens_mu[:, None]) / gm_ens_sd[:, None])
 
     other_markets = {
         "quarter_totals": {
             "baseline_rmse": round(float(np.sqrt(np.mean((y_qt - b_qt_mu) ** 2))), 4),
             "gbdt_rmse": round(float(np.sqrt(np.mean((y_qt - gbdt["qt_mu"][te_idx]) ** 2))), 4),
+            "ensemble_rmse": round(float(np.sqrt(np.mean((y_qt - qt_ens_mu) ** 2))), 4),
             "baseline_logloss": round(_logloss(qt_y_u, qt_base_p), 5),
             "gbdt_logloss": round(_logloss(qt_y_u, qt_gbdt_p), 5),
+            "ensemble_logloss": round(_logloss(qt_y_u, qt_ens_p), 5),
         },
         "quarter_spreads": {
             "baseline_rmse": round(float(np.sqrt(np.mean((y_qm - b_qm_mu) ** 2))), 4),
             "gbdt_rmse": round(float(np.sqrt(np.mean((y_qm - gbdt["qm_mu"][te_idx]) ** 2))), 4),
+            "ensemble_rmse": round(float(np.sqrt(np.mean((y_qm - qm_ens_mu) ** 2))), 4),
             "baseline_logloss": round(_logloss(qm_y_u, qm_base_p), 5),
             "gbdt_logloss": round(_logloss(qm_y_u, qm_gbdt_p), 5),
+            "ensemble_logloss": round(_logloss(qm_y_u, qm_ens_p), 5),
         },
         "game_spreads": {
             "baseline_rmse": round(float(np.sqrt(np.mean((y_gm - b_gm_mu) ** 2))), 4),
             "gbdt_rmse": round(float(np.sqrt(np.mean((y_gm - gbdt["gm_mu"][te_idx]) ** 2))), 4),
+            "ensemble_rmse": round(float(np.sqrt(np.mean((y_gm - gm_ens_mu) ** 2))), 4),
             "baseline_logloss": round(_logloss(gm_y_u, gm_base_p), 5),
             "gbdt_logloss": round(_logloss(gm_y_u, gm_gbdt_p), 5),
+            "ensemble_logloss": round(_logloss(gm_y_u, gm_ens_p), 5),
         },
     }
 

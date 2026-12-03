@@ -41,7 +41,8 @@ def build_dataset(
     t0 = time.monotonic()
 
     feats: list[np.ndarray] = []
-    seqs: list[np.ndarray] = []
+    seq_chunks: list[np.ndarray] = []
+    seqs_buf: list[np.ndarray] = []
     meta_cols: dict[str, list[Any]] = {
         "game_idx": [],
         "season": [],
@@ -100,7 +101,7 @@ def build_dataset(
 
         for s in samples:
             feats.append(s["feat"])
-            seqs.append(s["seq"].astype(np.float16))
+            seqs_buf.append(s["seq"].astype(np.float16))
             meta_cols["game_idx"].append(real_g_idx)
             meta_cols["season"].append(s["season"])
             meta_cols["split"].append(split)
@@ -111,16 +112,32 @@ def build_dataset(
                 "q_rem_pts", "q_rem_margin",
             ):
                 meta_cols[k].append(s[k])
+        if len(seqs_buf) >= 25000:
+            seq_chunks.append(np.stack(seqs_buf, axis=0))
+            seqs_buf.clear()
 
         if (g_idx + 1) % 1000 == 0:
             print(f"[dataset] replayed {g_idx + 1}/{len(rows)} games -> {len(feats):,} snapshots ({time.monotonic() - t0:.1f}s)", flush=True)
 
-    X = np.stack(feats, axis=0).astype(np.float32)
-    S = np.stack(seqs, axis=0).astype(np.float16)
-    assert X.shape[1] == NUM_FEATURES and S.shape[1:] == (SEQ_LEN, SEQ_DIM)
+    if seqs_buf:
+        seq_chunks.append(np.stack(seqs_buf, axis=0))
+        seqs_buf.clear()
 
+    X = np.stack(feats, axis=0).astype(np.float32)
+    assert X.shape[1] == NUM_FEATURES
     np.save(out_dir / "X.npy", X)
-    np.save(out_dir / "seq.npy", S)
+
+    total_n = len(X)
+    seq_mm = np.lib.format.open_memmap(
+        out_dir / "seq.npy", mode="w+", dtype=np.float16, shape=(total_n, SEQ_LEN, SEQ_DIM)
+    )
+    pos = 0
+    for ch in seq_chunks:
+        assert ch.shape[1:] == (SEQ_LEN, SEQ_DIM)
+        seq_mm[pos : pos + len(ch)] = ch
+        pos += len(ch)
+    seq_mm.flush()
+    del seq_mm, seq_chunks
     np.savez_compressed(
         out_dir / "meta.npz",
         game_idx=np.asarray(meta_cols["game_idx"], dtype=np.int32),

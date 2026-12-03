@@ -1,7 +1,12 @@
 {
-  "best_val_loss": 3.23237,
-  "onnx_max_diff": 7.152557373046875e-07,
-  "val_rmse_gbdt": 11.2667,
-  "val_rmse_ensemble": 11.2303,
-  "onnx_kb": 428.8
+  "architecture": "BaggedMultiScaleDilatedGRUAttn",
+  "n_members": 3,
+  "seq_len": 128,
+  "seq_dim": 17,
+  "best_val_core_mean": 6.33927,
+  "onnx_max_diff": 2.384185791015625e-07,
+  "cpu_1t_ms": 4.24,
+  "val_rmse_gbdt": 11.1955,
+  "val_rmse_ensemble": 11.1969,
+  "onnx_kb": 2786.5
 }

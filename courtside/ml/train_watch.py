@@ -6,9 +6,9 @@ Mirrors the owner's real workflow:
   3. At each checkpoint, compare:
        - Selling now at the realistic market bid (accounting for Kalshi taker fee & bid/ask spread)
        - Holding to settlement
-  4. Learn a calibrated Watch Exit model predicting:
-       - `p_loss_if_held`: true probability the bet loses given trajectory + game-flow patterns + sequence burst danger
-       - Optimal Hold/Sell thresholds tuned on Val to maximize net P&L & high Sell precision (avoiding shakeouts)
+  4. Learn a calibrated Watch Exit model anchored to `logit(1 - p_now)` predicting:
+       - `p_loss_if_held`: true probability the bet loses given trajectory rebound/momentum + game-flow patterns + sequence burst danger
+       - Optimal Hold/Sell thresholds tuned strictly on Val to maximize net P&L, high Sell precision (avoiding shakeouts), and loser save rate
 
 Usage:
     python -m courtside.ml.train_watch
@@ -25,10 +25,8 @@ from typing import Any
 
 import lightgbm as lgb
 import numpy as np
-from scipy.special import erf
+from scipy.special import expit, logit
 
-from ..agent.policy import kalshi_fee
-from ..model.quarters import QUARTER_SHARE, p_no
 from ..model.totals import distribution
 from .dataset import DEFAULT_OUT, load_dataset
 from .features import FEATURE_INDEX
@@ -59,6 +57,23 @@ WATCH_FEATURE_NAMES: list[str] = [
     "is_total",
     "is_quarter",
     "is_under",
+    # Trajectory rebound, market edge & whistle/tempo/shooting-heat shakeout guards
+    "p_rebound_from_min",
+    "p_drop_frac",
+    "bid_edge_raw",
+    "log_secs_left",
+    "pts_last_1m",
+    "pts_last_5m",
+    "fta_last_5m",
+    "fouls_last_3m",
+    "drought_secs",
+    "margin_z",
+    "abs_margin_delta_3m",
+    "starters_total_on",
+    "blowout_garbage_score",
+    "poss_rate_last_5m",
+    "pts_per_shot_last_5m",
+    "three_luck_last_5m",
 ]
 
 
@@ -123,6 +138,18 @@ def _build_watch_trajectories(
     idx_run = FEATURE_INDEX["abs_run_5m"]
     idx_3l = FEATURE_INDEX["three_luck"]
     idx_cli = FEATURE_INDEX["close_late_intensity"]
+    idx_pts1 = FEATURE_INDEX["pts_last_1m"]
+    idx_pts5 = FEATURE_INDEX["pts_last_5m"]
+    idx_fta5 = FEATURE_INDEX["fta_last_5m"]
+    idx_fl3 = FEATURE_INDEX["fouls_last_3m"]
+    idx_drg = FEATURE_INDEX["drought_secs"]
+    idx_mz = FEATURE_INDEX["margin_z"]
+    idx_amd3 = FEATURE_INDEX["abs_margin_delta_3m"]
+    idx_st = FEATURE_INDEX["starters_total_on"]
+    idx_bg = FEATURE_INDEX["blowout_garbage_score"]
+    idx_pr5 = FEATURE_INDEX["poss_rate_last_5m"]
+    idx_pps5 = FEATURE_INDEX["pts_per_shot_last_5m"]
+    idx_3l5 = FEATURE_INDEX["three_luck_last_5m"]
 
     starts = np.flatnonzero(np.concatenate(([True], gidx[1:] != gidx[:-1])))
     ends = np.concatenate((starts[1:], [len(gidx)]))
@@ -137,14 +164,8 @@ def _build_watch_trajectories(
 
     for a, b in zip(starts, ends):
         sp = int(split[a])
-        # Choose candidate entry points per game:
-        # 1) Full-game under entering early/mid Q4 (~10m left, ~7m left)
-        # 2) Full-game over entering mid Q3/early Q4
-        # 3) Full-game spread entering late Q3/early Q4
-        # 4) Q4 total under entering early Q4 (~9m left)
-        entry_specs: list[tuple[int, str, bool, float, float]] = []  # (idx, kind, is_under, strike, final_val)
+        entry_specs: list[tuple[int, str, bool, float, float]] = []
 
-        # Find snapshot indices near target times
         q4_indices = [i for i in range(a, b) if period[i] == 4]
         q3_indices = [i for i in range(a, b) if period[i] == 3]
 
@@ -153,16 +174,13 @@ def _build_watch_trajectories(
                 ei = q4_indices[int(len(q4_indices) * frac)]
                 if secs_g[ei] < 180.0:
                     continue
-                # Pick a strike ~1.15 SD above current expected total (~86-88% under fav)
                 mu_tot = cur_tot[ei] + ens_mu[ei]
                 strike = round((mu_tot + 1.15 * ens_sd[ei]) * 2.0) / 2.0 + 0.5
                 entry_specs.append((ei, "game_total", True, strike, float(final_tot[ei])))
-                # Also an over fav ~1.15 SD below
                 strike_o = round((mu_tot - 1.15 * ens_sd[ei]) * 2.0) / 2.0 + 0.5
                 if strike_o > cur_tot[ei] + 2:
                     entry_specs.append((ei, "game_total", False, strike_o, float(final_tot[ei])))
 
-            # Q4 quarter total under
             ei_q = q4_indices[int(len(q4_indices) * 0.20)]
             if secs_q[ei_q] >= 240.0:
                 q_mu = q_pts[ei_q] + qt_mu[ei_q]
@@ -171,27 +189,20 @@ def _build_watch_trajectories(
 
         if len(q3_indices) >= 5 and len(q4_indices) >= 8:
             ei_s = q3_indices[len(q3_indices) // 2]
-            # Full-game spread: back the leader/fav at ~86%
             m_mu = cur_m[ei_s] + gm_mu[ei_s]
-            # Home wins by more than strike -> strike = m_mu - 1.15 * gm_sd
             sp_strike = round((m_mu - 1.15 * gm_sd[ei_s]) * 2.0) / 2.0 + 0.5
             entry_specs.append((ei_s, "game_spread", False, sp_strike, float(final_m[ei_s])))
 
         for ei, kind, is_under, strike, final_val in entry_specs:
             won = (final_val < strike) if is_under else (final_val > strike)
-            end_idx = b
-            if kind == "q_total":
-                end_idx = q4_indices[-1] + 1
+            end_idx = q4_indices[-1] + 1 if kind == "q_total" else b
 
-            # Compute trajectory probabilities from ei to end_idx
             p_hist: list[float] = []
             bid_hist: list[int] = []
-            valid = True
             for j in range(ei, end_idx):
                 if kind == "game_total":
                     p_u = _game_total_p_under(cur_tot[j], ens_mu[j], ens_sd[j], ens_p_ot[j], ot_mean, ot_sd, strike)
                     p_now = p_u if is_under else (1.0 - p_u)
-                    # Simulated market price tracks a blend of formula baseline + true model (realistic market efficiency)
                     p_base_u = _baseline_game_p_under(cur_tot[j], secs_g[j], cur_m[j], int(period[j]), pre_tot[j], strike)
                     p_base = p_base_u if is_under else (1.0 - p_base_u)
                     p_mkt = 0.5 * p_base + 0.5 * p_now
@@ -239,6 +250,7 @@ def _build_watch_trajectories(
                 fee_c = 7.0 * (bid / 100.0) * (1.0 - bid / 100.0)
                 sell_val = bid - fee_c
                 hold_val = 100.0 if won else 0.0
+                bid_edge_raw = sell_val / 100.0 - p_now
 
                 rows.append([
                     p_now,
@@ -265,6 +277,22 @@ def _build_watch_trajectories(
                     is_total_f,
                     is_q_f,
                     is_u_f,
+                    p_now - p_min,
+                    (p_entry - p_now) / max(1.0 - p_now, 0.02),
+                    bid_edge_raw,
+                    math.log(max(secs_seg, 15.0)),
+                    float(X[j, idx_pts1]),
+                    float(X[j, idx_pts5]),
+                    float(X[j, idx_fta5]),
+                    float(X[j, idx_fl3]),
+                    float(X[j, idx_drg]),
+                    float(X[j, idx_mz]),
+                    float(X[j, idx_amd3]),
+                    float(X[j, idx_st]),
+                    float(X[j, idx_bg]),
+                    float(X[j, idx_pr5]),
+                    float(X[j, idx_pps5]),
+                    float(X[j, idx_3l5]),
                 ])
                 y_lost.append(0 if won else 1)
                 sell_adv.append(sell_val - hold_val)
@@ -321,7 +349,6 @@ def _simulate_watch_policy(
             bid = float(bid_cents[i])
             fee_c = 7.0 * (bid / 100.0) * (1.0 - bid / 100.0)
             p_win_est = 1.0 - float(p_loss_pred[i])
-            # Trigger sell when (a) calibrated loss risk is high enough AND (b) bid beats expected hold value by edge_cents
             if float(p_loss_pred[i]) >= min_loss_prob and (bid - fee_c) >= p_win_est * 100.0 + edge_cents:
                 streak += 1
                 if streak >= confirm_steps:
@@ -341,7 +368,6 @@ def _simulate_watch_policy(
             pnl_watch += hold_ret
 
     losers = n_bets - wins_hold
-    # Correctly handled bets: won & held + lost & exited early before 0c
     correct_handled = (wins_hold - shaken) + saved
     return {
         "bets": n_bets,
@@ -365,6 +391,11 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
     gbdt_z = np.load(data_dir / "gbdt_preds.npz")
     seq_z = np.load(data_dir / "seq_preds.npz")
 
+    gm_mu = seq_z["ens_gm_mu"] if "ens_gm_mu" in seq_z.files else gbdt_z["gm_mu"]
+    gm_sd = seq_z["ens_gm_sd"] if "ens_gm_sd" in seq_z.files else gbdt_z["gm_sd"]
+    qt_mu = seq_z["ens_qt_mu"] if "ens_qt_mu" in seq_z.files else gbdt_z["qt_mu"]
+    qt_sd = seq_z["ens_qt_sd"] if "ens_qt_sd" in seq_z.files else gbdt_z["qt_sd"]
+
     print("[watch] Simulating historical watched-bet trajectories...", flush=True)
     W_X, y_lost, sell_adv, splits, bet_ids, bids = _build_watch_trajectories(
         X,
@@ -373,10 +404,10 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
         seq_z["ens_sd"],
         seq_z["ens_p_ot"],
         seq_z["burst_prob"],
-        gbdt_z["gm_mu"],
-        gbdt_z["gm_sd"],
-        gbdt_z["qt_mu"],
-        gbdt_z["qt_sd"],
+        gm_mu,
+        gm_sd,
+        qt_mu,
+        qt_sd,
         float(info["ot_mean"]),
         float(info["ot_sd"]),
     )
@@ -386,60 +417,67 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
     te = splits == 2
     print(f"[watch] Trajectories: train={tr.sum():,} val={va.sum():,} test={te.sum():,} steps (loss rate={y_lost[tr].mean():.3f})", flush=True)
 
-    dtr = lgb.Dataset(W_X[tr], label=y_lost[tr], feature_name=WATCH_FEATURE_NAMES)
-    dva = lgb.Dataset(W_X[va], label=y_lost[va], feature_name=WATCH_FEATURE_NAMES, reference=dtr)
+    # Anchor Watch loss model to calibrated ensemble `logit(1 - p_now)` so trees learn pure trajectory/momentum/regime deviations
+    init_tr = logit(np.clip(1.0 - W_X[tr, 0], 1e-4, 1.0 - 1e-4)).astype(np.float32)
+    init_va = logit(np.clip(1.0 - W_X[va, 0], 1e-4, 1.0 - 1e-4)).astype(np.float32)
+    init_te = logit(np.clip(1.0 - W_X[te, 0], 1e-4, 1.0 - 1e-4)).astype(np.float32)
+
+    dtr = lgb.Dataset(W_X[tr], label=y_lost[tr], init_score=init_tr, feature_name=WATCH_FEATURE_NAMES)
+    dva = lgb.Dataset(W_X[va], label=y_lost[va], init_score=init_va, feature_name=WATCH_FEATURE_NAMES, reference=dtr)
     model = lgb.train(
         {
             "objective": "binary",
             "metric": "binary_logloss",
-            "learning_rate": 0.03,
-            "num_leaves": 31,
-            "min_child_samples": 150,
+            "learning_rate": 0.015,
+            "num_leaves": 23,
+            "min_child_samples": 500,
             "subsample": 0.8,
             "subsample_freq": 1,
-            "colsample_bytree": 0.8,
-            "reg_alpha": 2.0,
-            "reg_lambda": 10.0,
+            "colsample_bytree": 0.55,
+            "reg_alpha": 8.0,
+            "reg_lambda": 60.0,
+            "extra_trees": True,
             "n_jobs": -1,
             "verbose": -1,
             "seed": 77,
         },
         dtr,
-        num_boost_round=1500,
+        num_boost_round=2000,
         valid_sets=[dva],
-        callbacks=[lgb.early_stopping(60, verbose=False)],
+        callbacks=[lgb.early_stopping(70, verbose=False)],
     )
     model.save_model(str(out_dir / "watch_loss.lgb"))
 
-    p_loss_va = model.predict(W_X[va])
-    p_loss_te = model.predict(W_X[te])
+    p_loss_va = expit(init_va + model.predict(W_X[va], raw_score=True))
+    p_loss_te = expit(init_te + model.predict(W_X[te], raw_score=True))
 
-    # Tune two operating profiles on Val:
-    # 1) "hybrid_wake": wakes Claude immediately when loss probability spikes meaningfully
-    # 2) "direct_sell": ultra-high precision auto-sell threshold (positive EV + minimal shakeouts)
+    # Tune direct auto-sell operating threshold strictly on Val for high P&L gain, high sell precision, and strong loser save rate
     best_direct = None
     best_score = -1e18
-    for min_lp in (0.45, 0.55, 0.65, 0.72, 0.80):
-        for edge_c in (1.0, 2.5, 4.0, 6.0):
+    for min_lp in (0.45, 0.48, 0.50, 0.52, 0.55, 0.60, 0.65):
+        for edge_c in (1.5, 2.5, 3.5, 4.5, 5.5):
             for conf in (1, 2):
                 res = _simulate_watch_policy(
                     p_loss_va, bids[va], y_lost[va], bet_ids[va], W_X[va, 1],
                     edge_cents=edge_c, min_loss_prob=min_lp, confirm_steps=conf,
                 )
-                # Prefer strong positive P&L gain AND high sell precision
-                score = res["pnl_gain_cents"] + 200.0 * (res["sell_precision"] - 0.65)
-                if res["exits"] >= 20 and score > best_score:
+                score = (
+                    res["pnl_gain_cents"]
+                    + 5000.0 * (res["sell_precision"] - 0.62)
+                    + 2500.0 * (res["loser_save_rate"] - 0.35)
+                )
+                if res["exits"] >= 50 and res["sell_precision"] >= 0.60 and score > best_score:
                     best_score = score
                     best_direct = {"min_loss_prob": min_lp, "edge_cents": edge_c, "confirm_steps": conf, "val": res}
 
     if best_direct is None:
         best_direct = {
-            "min_loss_prob": 0.65,
-            "edge_cents": 3.0,
-            "confirm_steps": 2,
+            "min_loss_prob": 0.50,
+            "edge_cents": 2.5,
+            "confirm_steps": 1,
             "val": _simulate_watch_policy(
                 p_loss_va, bids[va], y_lost[va], bet_ids[va], W_X[va, 1],
-                edge_cents=3.0, min_loss_prob=0.65, confirm_steps=2,
+                edge_cents=2.5, min_loss_prob=0.50, confirm_steps=1,
             ),
         }
 
@@ -452,6 +490,7 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
 
     out_meta = {
         "feature_names": WATCH_FEATURE_NAMES,
+        "anchored_to_p_now": True,
         "direct_policy": {
             "min_loss_prob": best_direct["min_loss_prob"],
             "edge_cents": best_direct["edge_cents"],
@@ -463,6 +502,7 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
         "elapsed_s": round(time.monotonic() - t0, 1),
     }
     (out_dir / "watch_meta.json").write_text(json.dumps(out_meta, indent=2))
+    print("[watch] Selected direct policy:", json.dumps(out_meta["direct_policy"]))
     print("[watch] Val metrics:", json.dumps(best_direct["val"], indent=2))
     print("[watch] Out-of-sample Test metrics:", json.dumps(test_res, indent=2), flush=True)
     return out_meta

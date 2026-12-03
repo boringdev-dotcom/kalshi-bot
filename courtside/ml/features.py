@@ -22,8 +22,8 @@ from ..feeds.patterns import FOUL_EXCLUDE, _clock, elapsed_at
 from ..model.quarters import QUARTER_SHARE
 from ..model.totals import LEAGUE_TOTAL, LINE_EXTRAS, p_overtime
 
-SEQ_LEN = 64
-SEQ_DIM = 14
+SEQ_LEN = 128
+SEQ_DIM = 17
 
 LEAGUE_3P_PCT = 0.362
 LEAGUE_2P_PCT = 0.542
@@ -95,6 +95,21 @@ FEATURE_NAMES: list[str] = [
     "team_fta_rate_prior",
     "baseline_reg_rem_mean",
     "baseline_p_ot",
+    # G. Possession Decomposition, Whistle Tempo & Crunch-Time Z-Scores (14)
+    "poss_per_48",
+    "ppp_live",
+    "poss_rate_last_5m",
+    "pts_per_shot_last_5m",
+    "fouls_last_3m",
+    "fouls_last_5m",
+    "fouls_to_bonus_min",
+    "margin_z",
+    "q_margin_z",
+    "abs_margin_delta_3m",
+    "starters_total_on",
+    "total_minus_expected",
+    "three_luck_last_5m",
+    "q_share_rem_anchor",
 ]
 
 FEATURE_INDEX: dict[str, int] = {name: i for i, name in enumerate(FEATURE_NAMES)}
@@ -137,6 +152,19 @@ FEATURE_LABELS: dict[str, str] = {
     "team_q4_share_prior": "both teams' historical Q4 scoring share",
     "team_3pa_rate_prior": "both teams' historical 3-point rate",
     "team_fta_rate_prior": "both teams' historical free-throw rate",
+    "poss_per_48": "true possession tempo per 48 min",
+    "ppp_live": "live points per possession efficiency",
+    "poss_rate_last_5m": "possession pace over last 5 min",
+    "pts_per_shot_last_5m": "recent 5-min shooting heat",
+    "fouls_last_3m": "whistle frequency over last 3 min",
+    "fouls_last_5m": "whistle frequency over last 5 min",
+    "fouls_to_bonus_min": "fouls away from entering bonus",
+    "margin_z": "lead size relative to time left",
+    "q_margin_z": "quarter lead size relative to clock",
+    "abs_margin_delta_3m": "lead closing/widening over last 3 min",
+    "starters_total_on": "total starters currently on floor",
+    "total_minus_expected": "points ahead/behind pregame pace",
+    "three_luck_last_5m": "recent 5-min 3-point shooting streak",
 }
 
 
@@ -261,7 +289,7 @@ def _live_play_to_compact(p: dict[str, Any]) -> dict[str, Any]:
 
 
 def _encode_seq_row(play: dict[str, Any], home_abbr: str, prev_elapsed: float) -> tuple[np.ndarray, float]:
-    """Encode one compact play into a 14-dim float32 vector."""
+    """Encode one compact play into a 17-dim float32 vector."""
     el = _play_elapsed(play["p"], play["c"])
     dt = max(0.0, min(el - prev_elapsed, 120.0))
     team = play.get("t")
@@ -283,6 +311,9 @@ def _encode_seq_row(play: dict[str, Any], home_abbr: str, prev_elapsed: float) -
             float(play["tm"]),
             dt / 30.0,
             max(-2.5, min(2.5, margin)),
+            float(min(max(play["p"], 1), 5)) / 4.0,
+            max(0.0, min(float(play["c"]), 720.0)) / 720.0,
+            float(play["dr"]),
         ],
         dtype=np.float32,
     )
@@ -342,8 +373,8 @@ class RunningGameState:
         # Quarter fouls: period -> team -> list of clock_secs
         self.q_fouls: dict[int, dict[str, list[float]]] = {}
 
-        # Rolling event history: (elapsed, pts, team, home_score, away_score, is_fga, is_fta, is_to)
-        self.history: list[tuple[float, int, Optional[str], int, int, int, int, int]] = []
+        # Rolling event history: (elapsed, pts, team, home_score, away_score, is_fga, is_fta, is_tm, is_to, is_or, is_fl, is_tpa, is_tpm)
+        self.history: list[tuple[float, int, Optional[str], int, int, int, int, int, int, int, int, int, int]] = []
         self.last_score_elapsed = 0.0
 
         # Rolling play sequence buffer
@@ -420,14 +451,20 @@ class RunningGameState:
         if pts > 0:
             self.last_score_elapsed = self.elapsed
 
-        self.history.append((self.elapsed, pts, team, self.home_score, self.away_score, is_fga, is_fta, int(play["tm"])))
+        is_tpa = 1 if (is_fga and is_th) else 0
+        is_tpm = 1 if (is_tpa and is_sc) else 0
+        self.history.append((
+            self.elapsed, pts, team, self.home_score, self.away_score,
+            is_fga, is_fta, int(play["tm"]), int(play["to"]), int(play["or"]), int(play["fl"]), is_tpa, is_tpm,
+        ))
         row, self._prev_play_elapsed = _encode_seq_row(play, self.home, self._prev_play_elapsed)
         self.seq_rows.append(row)
 
-    def _window_stats(self, now: float) -> tuple[float, float, float, float, float, float, float, float, float, float]:
+    def _window_stats(self, now: float) -> tuple[float, ...]:
         """Compute rolling 1m/3m/5m stats in a single reverse scan."""
         pts_1m = pts_3m = pts_5m = 0.0
         fga_5m = fta_5m = tm_3m = 0.0
+        tov_5m = oreb_5m = fouls_3m = fouls_5m = tpa_5m = tpm_5m = 0.0
         margin_now = self.home_score - self.away_score
         margin_3m_ago = margin_now
         margin_5m_ago = margin_now
@@ -440,7 +477,7 @@ class RunningGameState:
         run_h = run_a = 0
         best_run = 0.0
 
-        for el, pts, team, h, a, is_fga, is_fta, is_tm in reversed(self.history):
+        for el, pts, team, h, a, is_fga, is_fta, is_tm, is_to, is_or, is_fl, is_tpa, is_tpm in reversed(self.history):
             dt = now - el
             if dt > 300.0:
                 if not seen_5m:
@@ -455,12 +492,18 @@ class RunningGameState:
             if dt <= 180.0:
                 pts_3m += pts
                 tm_3m += is_tm
+                fouls_3m += is_fl
             elif not seen_3m:
                 margin_3m_ago = h - a
                 seen_3m = True
             pts_5m += pts
             fga_5m += is_fga
             fta_5m += is_fta
+            tov_5m += is_to
+            oreb_5m += is_or
+            fouls_5m += is_fl
+            tpa_5m += is_tpa
+            tpm_5m += is_tpm
 
             m = h - a
             sgn = 1 if m > 0 else (-1 if m < 0 else 0)
@@ -489,6 +532,13 @@ class RunningGameState:
             fga_5m,
             fta_5m,
             tm_3m,
+            tov_5m,
+            oreb_5m,
+            fouls_3m,
+            fouls_5m,
+            float(abs(margin_now) - abs(margin_3m_ago)),
+            tpa_5m,
+            tpm_5m,
         )
 
     def features(
@@ -538,6 +588,13 @@ class RunningGameState:
             fga_5m,
             fta_5m,
             tm_3m,
+            tov_5m,
+            oreb_5m,
+            fouls_3m,
+            fouls_5m,
+            abs_margin_delta_3m,
+            tpa_5m,
+            tpm_5m,
         ) = self._window_stats(self.elapsed)
 
         mins_played = max(elapsed / 60.0, 1.0)
@@ -602,6 +659,20 @@ class RunningGameState:
         base_rem = _baseline_reg_rem(total, elapsed, secs_left_game, self.pregame_total)
         base_ot = p_overtime(abs_margin, secs_left_game)
 
+        # G. Possession decomposition, whistle tempo & crunch-time z-scores
+        poss_est = max(0.0, self.fga + 0.44 * self.fta - self.oreb + self.tov)
+        poss_per_48 = (poss_est + 196.0 * (360.0 / REG_SECONDS)) / ((eff_el + 360.0) / REG_SECONDS)
+        ppp_live = (total + 1.13 * 25.0) / (poss_est + 25.0)
+        poss_rate_last_5m = max(0.0, fga_5m + 0.44 * fta_5m - oreb_5m + tov_5m) / win5_mins
+        pts_per_shot_last_5m = (pts_5m + 1.13 * 6.0) / (fga_5m + 0.44 * fta_5m + 6.0)
+        fouls_to_bonus_min = float(min(max(0, 4 - home_qf), max(0, 4 - away_qf)))
+        margin_z = abs_margin / math.sqrt(max(secs_left_game, 10.0) / 60.0)
+        q_margin_z = abs(q_margin) / math.sqrt(max(c, 10.0) / 60.0)
+        starters_total_on = float(h_st_on + a_st_on)
+        total_minus_expected = total - expected_by_now
+        three_luck_last_5m = (tpm_5m - tpa_5m * LEAGUE_3P_PCT) * 3.0
+        q_share_rem_anchor = QUARTER_SHARE[p] * (c / QUARTER_SECONDS) * self.pregame_total
+
         return np.array(
             [
                 float(p),
@@ -660,6 +731,20 @@ class RunningGameState:
                 t_fta,
                 base_rem,
                 base_ot,
+                poss_per_48,
+                ppp_live,
+                poss_rate_last_5m,
+                pts_per_shot_last_5m,
+                fouls_3m,
+                fouls_5m,
+                fouls_to_bonus_min,
+                margin_z,
+                q_margin_z,
+                abs_margin_delta_3m,
+                starters_total_on,
+                total_minus_expected,
+                three_luck_last_5m,
+                q_share_rem_anchor,
             ],
             dtype=np.float32,
         )

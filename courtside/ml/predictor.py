@@ -90,6 +90,7 @@ _STRUCTURAL_FEATURES = {
     "baseline_p_ot",
     "pace_per_48",
     "q_pace_per_12",
+    "q_share_rem_anchor",
 }
 
 
@@ -191,18 +192,19 @@ class NBAPredictor:
         p_ot_logit = ot_a * ot_raw_logit + ot_b
         p_ot = _sigmoid(p_ot_logit)
 
-        # 3. Sequence Net residual refinement + 3-minute burst danger score
+        # 3. Sequence Net residual refinement + 3-minute burst danger score (+ multi-task quarter/spread heads)
         burst_prob = 0.0
+        seq_out: Optional[np.ndarray] = None
         if self._ort_sess is not None and self._seq_mean is not None and self._seq_std is not None:
             x_norm = np.clip((feat - self._seq_mean) / self._seq_std, -8.0, 8.0).astype(np.float32).reshape(1, -1)
-            out = self._ort_sess.run(["out"], {"seq": seq[None, :, :], "tab": x_norm})[0][0]
-            d_mu = 6.0 * math.tanh(float(out[0]) / 6.0)
-            d_lsd = 0.25 * math.tanh(float(out[1]))
-            d_ot = 0.6 * math.tanh(float(out[2]))
+            seq_out = self._ort_sess.run(["out"], {"seq": seq[None, :, :], "tab": x_norm})[0][0]
+            d_mu = 6.0 * math.tanh(float(seq_out[0]) / 6.0)
+            d_lsd = 0.25 * math.tanh(float(seq_out[1]))
+            d_ot = 0.35 * math.tanh(float(seq_out[2])) if len(seq_out) >= 10 else 0.6 * math.tanh(float(seq_out[2]))
             reg_mu = max(0.0, reg_mu + d_mu)
             reg_sd = float(np.clip(reg_sd * math.exp(d_lsd), 0.35, 60.0))
             p_ot = _sigmoid(p_ot_logit + d_ot)
-            burst_prob = _sigmoid(float(out[3]))
+            burst_prob = _sigmoid(float(seq_out[3]))
 
         p_ot = min(max(p_ot, 0.0), 0.90)
 
@@ -224,11 +226,20 @@ class NBAPredictor:
 
         qt_anchor = secs_q * pre_tot / 2880.0
         qt_rem = max(0.0, qt_anchor + float(self._boosters["q_total_mean"].predict(X)[0]))
-        qt_sd = float(np.clip(math.exp(float(self._boosters["q_total_sd"].predict(X)[0])) * scales["q_total"], 0.35, 30.0))
+        qt_sd = float(np.clip(math.exp(float(self._boosters["q_total_sd"].predict(X)[0])) * scales["q_total"], 0.35, 35.0))
 
         qm_anchor = (-pre_sp / 2880.0) * secs_q
         qm_rem = qm_anchor + float(self._boosters["q_margin_mean"].predict(X)[0])
         qm_sd = float(np.clip(math.exp(float(self._boosters["q_margin_sd"].predict(X)[0])) * scales["q_margin"], 0.35, 25.0))
+
+        # Apply multi-task sequence residual heads for quarter totals, game spreads & quarter spreads
+        if seq_out is not None and len(seq_out) >= 10:
+            qt_rem = max(0.0, qt_rem + 4.0 * math.tanh(float(seq_out[4]) / 4.0))
+            qt_sd = float(np.clip(qt_sd * math.exp(0.25 * math.tanh(float(seq_out[5]))), 0.35, 35.0))
+            gm_rem = gm_rem + 4.5 * math.tanh(float(seq_out[6]) / 4.5)
+            gm_sd = float(np.clip(gm_sd * math.exp(0.25 * math.tanh(float(seq_out[7]))), 0.35, 45.0))
+            qm_rem = qm_rem + 3.5 * math.tanh(float(seq_out[8]) / 3.5)
+            qm_sd = float(np.clip(qm_sd * math.exp(0.25 * math.tanh(float(seq_out[9]))), 0.35, 25.0))
 
         # 6. Top human-readable pattern drivers (from TreeSHAP on `reg_total_mean`)
         drivers = _extract_drivers(contrib[:-1], feat)
@@ -275,38 +286,62 @@ class NBAPredictor:
         secs_seg = float(feat[FEATURE_INDEX["secs_left_q"]] if is_q else feat[FEATURE_INDEX["secs_left_game"]])
         seg_len = 720.0 if is_q else 2880.0
 
-        vec = np.array(
-            [[
-                p_now,
-                p_entry,
-                p_now - p_entry,
-                p_prev - p_now,
-                p_3step - p_now,
-                p_min,
-                bid_cents / 100.0,
-                bid_cents / 100.0 - p_now,
-                bid_cents / 100.0 - p_entry,
-                secs_seg,
-                secs_seg / seg_len,
-                float(feat[FEATURE_INDEX["abs_margin"]]),
-                float(feat[FEATURE_INDEX["in_bonus_count"]]),
-                float(feat[FEATURE_INDEX["bonus_secs_exposure"]]),
-                float(feat[FEATURE_INDEX["pace_accel_3m"]]),
-                float(feat[FEATURE_INDEX["pts_last_3m"]]),
-                float(feat[FEATURE_INDEX["abs_run_5m"]]),
-                float(feat[FEATURE_INDEX["three_luck"]]),
-                float(feat[FEATURE_INDEX["close_late_intensity"]]),
-                pred.p_ot,
-                pred.burst_prob,
-                is_tot,
-                is_q,
-                is_under,
-            ]],
-            dtype=np.float32,
-        )
-        p_loss = float(self._watch_booster.predict(vec)[0])
-        p_win = 1.0 - p_loss
         fee_c = 7.0 * (bid_cents / 100.0) * (1.0 - bid_cents / 100.0)
+        bid_edge_raw = (bid_cents - fee_c) / 100.0 - p_now
+        base_feats = [
+            p_now,
+            p_entry,
+            p_now - p_entry,
+            p_prev - p_now,
+            p_3step - p_now,
+            p_min,
+            bid_cents / 100.0,
+            bid_cents / 100.0 - p_now,
+            bid_cents / 100.0 - p_entry,
+            secs_seg,
+            secs_seg / seg_len,
+            float(feat[FEATURE_INDEX["abs_margin"]]),
+            float(feat[FEATURE_INDEX["in_bonus_count"]]),
+            float(feat[FEATURE_INDEX["bonus_secs_exposure"]]),
+            float(feat[FEATURE_INDEX["pace_accel_3m"]]),
+            float(feat[FEATURE_INDEX["pts_last_3m"]]),
+            float(feat[FEATURE_INDEX["abs_run_5m"]]),
+            float(feat[FEATURE_INDEX["three_luck"]]),
+            float(feat[FEATURE_INDEX["close_late_intensity"]]),
+            pred.p_ot,
+            pred.burst_prob,
+            is_tot,
+            is_q,
+            is_under,
+        ]
+        n_expected = len(self.watch_meta.get("feature_names") or base_feats)
+        if n_expected >= 40:
+            base_feats.extend([
+                p_now - p_min,
+                (p_entry - p_now) / max(1.0 - p_now, 0.02),
+                bid_edge_raw,
+                math.log(max(secs_seg, 15.0)),
+                float(feat[FEATURE_INDEX["pts_last_1m"]]),
+                float(feat[FEATURE_INDEX["pts_last_5m"]]),
+                float(feat[FEATURE_INDEX["fta_last_5m"]]),
+                float(feat[FEATURE_INDEX["fouls_last_3m"]]),
+                float(feat[FEATURE_INDEX["drought_secs"]]),
+                float(feat[FEATURE_INDEX["margin_z"]]),
+                float(feat[FEATURE_INDEX["abs_margin_delta_3m"]]),
+                float(feat[FEATURE_INDEX["starters_total_on"]]),
+                float(feat[FEATURE_INDEX["blowout_garbage_score"]]),
+                float(feat[FEATURE_INDEX["poss_rate_last_5m"]]),
+                float(feat[FEATURE_INDEX["pts_per_shot_last_5m"]]),
+                float(feat[FEATURE_INDEX["three_luck_last_5m"]]),
+            ])
+        vec = np.array([base_feats], dtype=np.float32)
+        if self.watch_meta.get("anchored_to_p_now"):
+            base_loss_logit = _logit(min(max(1.0 - p_now, 1e-4), 1.0 - 1e-4))
+            raw_delta = float(self._watch_booster.predict(vec, raw_score=True)[0])
+            p_loss = _sigmoid(base_loss_logit + raw_delta)
+        else:
+            p_loss = float(self._watch_booster.predict(vec)[0])
+        p_win = 1.0 - p_loss
         bid_edge_cents = (bid_cents - fee_c) - p_win * 100.0
 
         pol = self.watch_meta.get("direct_policy", {})
