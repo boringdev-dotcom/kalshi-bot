@@ -190,14 +190,24 @@ export interface TeamFloor {
   last5: number
 }
 
+export interface MlDriver {
+  feature: string
+  label: string
+  pts_impact: number
+  direction: 'up' | 'down'
+  text: string
+}
+
 /** What is happening on the floor. From ESPN play-by-play, or made up in practice games. */
 export interface GamePatterns {
-  source: 'espn' | 'practice'
-  updated_at: string
-  period: number
+  source: 'espn' | 'practice' | 'ml'
+  updated_at?: string
+  period?: number
   teams: TeamFloor[]
   notes: PatternNote[]
   out: { team: string; names: string[] }[]
+  ml_drivers?: MlDriver[]
+  ml_burst_prob?: number
   final?: boolean
 }
 

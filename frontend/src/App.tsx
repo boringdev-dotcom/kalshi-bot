@@ -6,6 +6,7 @@ import Game from './pages/Game'
 import Markets from './pages/Markets'
 import Portfolio from './pages/Portfolio'
 import Settings from './pages/Settings'
+import Timing from './pages/Timing'
 import SoccerBoard from './pages/soccer/SoccerBoard'
 import SoccerMatch from './pages/soccer/SoccerMatch'
 
@@ -21,6 +22,7 @@ export default function App() {
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<Markets />} />
+          <Route path="timing" element={<Timing />} />
           <Route path="game/:id" element={<Game />} />
           <Route path="soccer" element={<SoccerBoard />} />
           <Route path="soccer/:id" element={<SoccerMatch />} />

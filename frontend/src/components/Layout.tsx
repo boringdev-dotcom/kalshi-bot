@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import clsx from 'clsx'
-import { AlertTriangle, Bot, CheckCircle2, Goal, Info, LayoutGrid, Settings2, Wallet, X, XCircle } from 'lucide-react'
+import { AlertTriangle, Bot, CheckCircle2, Clock, Goal, Info, LayoutGrid, Settings2, Wallet, X, XCircle } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { dayAndTime, money, pnlColor } from '../format'
@@ -10,6 +10,7 @@ import { LiveDot, Spinner, Ticker } from './ui'
 
 const NAV = [
   { to: '/', label: 'NBA', key: 'm', icon: LayoutGrid },
+  { to: '/timing', label: 'Timing', key: 't', icon: Clock },
   { to: '/soccer', label: 'Soccer', key: 'f', icon: Goal },
   { to: '/portfolio', label: 'Portfolio', key: 'p', icon: Wallet },
   { to: '/agent', label: 'Agent', key: 'a', icon: Bot },
@@ -74,7 +75,7 @@ function TabBar() {
   const { pathname } = useLocation()
   return (
     <nav className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-hair bg-ink-950/95 backdrop-blur md:hidden">
-      <div className="grid h-16 grid-cols-5">
+      <div className="grid h-16 grid-cols-6">
         {NAV.map((n) => {
           const active = isActive(n.to, pathname)
           const Icon = n.icon

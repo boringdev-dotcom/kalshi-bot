@@ -1,0 +1,162 @@
+[
+  {
+    "name": "Old Formula (totals.py)",
+    "valid": "50/50",
+    "total_rmse": 9.244,
+    "total_mae": 6.787,
+    "strike_logloss": 0.3714,
+    "strike_brier": 0.1065,
+    "ot_logloss": 0.2444,
+    "mean_pred_p_under": 0.8995,
+    "actual_under_rate": 0.88,
+    "cal_bias": 0.0195,
+    "edge_bets": 0,
+    "edge_win_rate": null,
+    "edge_pnl_cents": 0.0,
+    "avg_ms": 0.0,
+    "tokens": {
+      "in": 0,
+      "out": 0
+    }
+  },
+  {
+    "name": "Trained ML Ensemble v2 (LGB + 128-play GRU)",
+    "valid": "50/50",
+    "total_rmse": 8.753,
+    "total_mae": 5.931,
+    "strike_logloss": 0.3685,
+    "strike_brier": 0.1065,
+    "ot_logloss": 0.231,
+    "mean_pred_p_under": 0.9171,
+    "actual_under_rate": 0.88,
+    "cal_bias": 0.0371,
+    "edge_bets": 25,
+    "edge_win_rate": 0.96,
+    "edge_pnl_cents": 129.5,
+    "avg_ms": 3.9,
+    "tokens": {
+      "in": 0,
+      "out": 0
+    }
+  },
+  {
+    "name": "OpenRouter anthropic/claude-opus-5.5",
+    "valid": "50/50",
+    "total_rmse": 10.619,
+    "total_mae": 7.038,
+    "strike_logloss": 0.4536,
+    "strike_brier": 0.1134,
+    "ot_logloss": 0.24,
+    "mean_pred_p_under": 0.9702,
+    "actual_under_rate": 0.88,
+    "cal_bias": 0.0902,
+    "edge_bets": 49,
+    "edge_win_rate": 0.8776,
+    "edge_pnl_cents": -139.9,
+    "avg_ms": 5945.9,
+    "tokens": {
+      "in": 63147,
+      "out": 23424
+    }
+  },
+  {
+    "name": "OpenRouter google/gemini-4-neon",
+    "valid": "50/50",
+    "total_rmse": 8.941,
+    "total_mae": 6.32,
+    "strike_logloss": 0.3492,
+    "strike_brier": 0.1013,
+    "ot_logloss": 0.2398,
+    "mean_pred_p_under": 0.8993,
+    "actual_under_rate": 0.88,
+    "cal_bias": 0.0193,
+    "edge_bets": 8,
+    "edge_win_rate": 0.875,
+    "edge_pnl_cents": -22.2,
+    "avg_ms": 12536.5,
+    "tokens": {
+      "in": 53856,
+      "out": 60800
+    }
+  },
+  {
+    "name": "OpenRouter openai/gpt-5.6-sol",
+    "valid": "50/50",
+    "total_rmse": 9.206,
+    "total_mae": 6.356,
+    "strike_logloss": 0.3773,
+    "strike_brier": 0.1081,
+    "ot_logloss": 0.2308,
+    "mean_pred_p_under": 0.9015,
+    "actual_under_rate": 0.88,
+    "cal_bias": 0.0215,
+    "edge_bets": 22,
+    "edge_win_rate": 0.9091,
+    "edge_pnl_cents": 11.8,
+    "avg_ms": 5902.6,
+    "tokens": {
+      "in": 43347,
+      "out": 15872
+    }
+  },
+  {
+    "name": "OpenRouter anthropic/claude-fable-5.2",
+    "valid": "50/50",
+    "total_rmse": 9.259,
+    "total_mae": 6.412,
+    "strike_logloss": 0.3933,
+    "strike_brier": 0.1113,
+    "ot_logloss": 0.2406,
+    "mean_pred_p_under": 0.9129,
+    "actual_under_rate": 0.88,
+    "cal_bias": 0.0329,
+    "edge_bets": 26,
+    "edge_win_rate": 0.8846,
+    "edge_pnl_cents": -49.8,
+    "avg_ms": 2419.1,
+    "tokens": {
+      "in": 63147,
+      "out": 2133
+    }
+  },
+  {
+    "name": "OpenRouter google/gemini-4-carbon",
+    "valid": "50/50",
+    "total_rmse": 9.084,
+    "total_mae": 6.48,
+    "strike_logloss": 0.3653,
+    "strike_brier": 0.1049,
+    "ot_logloss": 0.2389,
+    "mean_pred_p_under": 0.8667,
+    "actual_under_rate": 0.88,
+    "cal_bias": -0.0133,
+    "edge_bets": 0,
+    "edge_win_rate": null,
+    "edge_pnl_cents": 0.0,
+    "avg_ms": 7919.6,
+    "tokens": {
+      "in": 53706,
+      "out": 2152
+    }
+  },
+  {
+    "name": "OpenRouter x-ai/grok-4.7",
+    "valid": "50/50",
+    "total_rmse": 9.314,
+    "total_mae": 6.052,
+    "strike_logloss": 0.3897,
+    "strike_brier": 0.1082,
+    "ot_logloss": 0.2339,
+    "mean_pred_p_under": 0.8994,
+    "actual_under_rate": 0.88,
+    "cal_bias": 0.0194,
+    "edge_bets": 19,
+    "edge_win_rate": 0.8947,
+    "edge_pnl_cents": -20.1,
+    "avg_ms": 47559.8,
+    "tokens": {
+      "in": 105730,
+      "out": 139819
+    }
+  }
+]
