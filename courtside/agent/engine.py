@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from ..config import Config
@@ -26,7 +26,7 @@ from ..feeds.live import LiveFeed
 from ..feeds.patterns import PATTERN_LABELS, pattern_keys, pattern_texts
 from ..feeds.sim import SimFeed
 from ..history import adjusted_history
-from ..kalshi.client import DUST, KalshiClient, KalshiError
+from ..kalshi.client import DUST, LOCATION_STEPS, KalshiClient, KalshiError
 from ..kalshi.sync import SYNC_EVERY_S, outside_sales
 from ..model.quarters import implied_margin, implied_quarter_total
 from ..model.totals import refresh_game
@@ -55,6 +55,10 @@ log = logging.getLogger(__name__)
 WATCHING = ("The agent is watching it: Claude keeps reading the game and sells if it judges the bet has turned "
             "against you. Without Claude it sells only if the win chance halves or the price does.")
 NOT_WATCHING = "The agent will not sell it; it is recording the bet and how it ends."
+
+LOCATION_WARN = timedelta(hours=24)  # say Kalshi's location check is about to run out this long before
+LOCATION_EVERY_S = 300  # how often its date is read; more often once it has run out, to notice a renewal
+LOCATION_EXPIRED_EVERY_S = 30
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "trading_mode": "paper",
@@ -113,6 +117,9 @@ class Engine:
         self._live_balance_at = 0.0
         self._cash_flows_at = -1e9
         self._live_balance_ok = False
+        self._location_at = -1e9
+        self._location_known = False
+        self._location_expires: Optional[datetime] = None
         self._last_state_sig = ""
         self._last_equity_at = 0.0
         self._limit_noted = ""
@@ -189,6 +196,7 @@ class Engine:
             await self._refresh_live_balance()
         if self.book == "live" and now - self._cash_flows_at > 300:
             await self._refresh_cash_flows()
+        await self._refresh_location()
 
         self.ticks += 1
         self.last_tick = now_iso()
@@ -411,8 +419,32 @@ class Engine:
             return "live"
         return "sim" if row["simulated"] else "paper"
 
+    def location(self) -> Optional[dict[str, Any]]:
+        """Kalshi's location check, which live buys in every sport need: "ok", "soon" (runs out
+        within a day) or "expired". None when it does not apply or has not been read yet."""
+        if self.book != "live" or not self._location_known:
+            return None
+        ends, now = self._location_expires, datetime.now(timezone.utc)
+        state = "expired" if ends is None or ends <= now else "soon" if ends - now <= LOCATION_WARN else "ok"
+        return {"state": state, "expires_at": ends.isoformat(timespec="seconds") if ends else None}
+
+    async def _refresh_location(self) -> None:
+        if self.book != "live" or self.cfg.env != "prod":
+            return
+        here = self.location()
+        every = LOCATION_EXPIRED_EVERY_S if here and here["state"] == "expired" else LOCATION_EVERY_S
+        if time.monotonic() - self._location_at < every:
+            return
+        self._location_at = time.monotonic()
+        try:
+            self._location_expires = await self.kalshi.location_expires()
+            self._location_known = True
+        except Exception as exc:
+            log.warning("Kalshi location check failed: %s", exc)
+
     def health(self) -> dict[str, Any]:
         return {
+            "location": self.location(),
             "kalshi_keys": self.cfg.has_kalshi_keys,
             "kalshi_env": self.cfg.env,
             "anthropic": bool(self.brain and self.brain.available),
@@ -453,7 +485,8 @@ class Engine:
 
     def _publish_state_if_changed(self) -> None:
         agent = self.agent_status()
-        sig = repr((self.settings, agent["state"], agent["focus"], self.health()["feeds"]))
+        health = self.health()
+        sig = repr((self.settings, agent["state"], agent["focus"], health["feeds"], health["location"]))
         if sig != self._last_state_sig or self.ticks % 5 == 0:
             self._last_state_sig = sig
             self.hub.emit("state", self.state())
@@ -1098,6 +1131,13 @@ class Engine:
                 continue
             if isinstance(found, Skip):
                 self._skip(game, found)
+                continue
+            here = self.location()
+            if here and here["state"] == "expired":  # Kalshi would refuse it, so don't ask Claude or order
+                self._skip(game, Skip(
+                    "location", f"Pass on {game.label}: Kalshi needs your location",
+                    f"There is a play here, but Kalshi refuses buys until you verify your location again. {LOCATION_STEPS}",
+                ))
                 continue
             plan = self._plan_entry(game, found, p)
             if plan is None:
