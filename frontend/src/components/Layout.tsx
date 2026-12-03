@@ -3,7 +3,7 @@ import clsx from 'clsx'
 import { AlertTriangle, Bot, CheckCircle2, Goal, Info, LayoutGrid, Settings2, Wallet, X, XCircle } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { money, pnlColor } from '../format'
+import { dayAndTime, money, pnlColor } from '../format'
 import { useStore, type Toast } from '../store'
 import type { AgentStatus } from '../types'
 import { LiveDot, Spinner, Ticker } from './ui'
@@ -215,6 +215,24 @@ function ConnectionNotice() {
   )
 }
 
+/** Live buys need Kalshi's location check, which runs out about weekly and only you can renew. */
+function LocationNotice() {
+  const here = useStore((s) => s.app?.health.location)
+  if (!here || here.state === 'ok') return null
+  const expired = here.state === 'expired'
+  return (
+    <div className={clsx('border-b border-hair px-4 py-2 text-center text-[13px]', expired ? 'bg-coral/[0.08] text-coral' : 'bg-gold/[0.08] text-gold')}>
+      {expired || !here.expires_at
+        ? 'Kalshi is refusing live buys until you verify your location again.'
+        : `Kalshi's location check runs out ${dayAndTime(here.expires_at)}. Live buys stop then.`}{' '}
+      <a href="https://kalshi.com/account/profile" target="_blank" rel="noreferrer" className="whitespace-nowrap font-medium underline underline-offset-2">
+        Verify on kalshi.com
+      </a>
+      , under API keys.
+    </div>
+  )
+}
+
 /** `g` then m/p/a/s jumps between pages. */
 function useNavKeys() {
   const navigate = useNavigate()
@@ -251,6 +269,7 @@ export default function Layout() {
     <div className="min-h-full">
       <TopNav />
       <ConnectionNotice />
+      <LocationNotice />
       <main className="pb-tabbar md:pb-0">{app ? <Outlet /> : null}</main>
       <TabBar />
       <Toasts />

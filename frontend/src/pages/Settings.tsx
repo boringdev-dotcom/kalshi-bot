@@ -3,7 +3,7 @@ import { AlertTriangle, Check, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../api'
 import { Button, Card, Dialog, Skeleton, Slider, Toggle } from '../components/ui'
-import { money, relTime } from '../format'
+import { dayAndTime, money, relTime } from '../format'
 import { useStore } from '../store'
 import type { FeedStatus, Settings as SettingsT } from '../types'
 
@@ -361,6 +361,17 @@ export default function Settings() {
                 name="Kalshi account"
                 detail={health.kalshi_keys ? `Keys found for your ${account} account` : 'No keys found. Needed for live trading only.'}
               />
+              {health.location && (
+                <StatusRow
+                  ok={health.location.state !== 'expired'}
+                  name="Kalshi location check"
+                  detail={
+                    health.location.state === 'expired'
+                      ? 'Run out, so live buys are refused. Verify it on kalshi.com, under API keys.'
+                      : `Good until ${dayAndTime(health.location.expires_at!)}. Renew it on kalshi.com, under API keys.`
+                  }
+                />
+              )}
               <StatusRow
                 ok={health.anthropic}
                 name="Claude"

@@ -26,7 +26,15 @@ export interface FeedStatus {
   updated_at: string | null
 }
 
+/** Kalshi's location check for API trading. It lasts about a week; live buys stop when it runs out. */
+export interface LocationCheck {
+  state: 'ok' | 'soon' | 'expired'
+  expires_at: string | null
+}
+
 export interface Health {
+  /** Null in paper trading, or until it has been read. */
+  location: LocationCheck | null
   kalshi_keys: boolean
   kalshi_env: 'demo' | 'prod'
   anthropic: boolean
