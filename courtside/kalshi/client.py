@@ -20,6 +20,11 @@ accept (the order still trades best prices first) and goes back for any
 remainder a couple of times, the way Kalshi's app finishes a market order.
 Fills can be fractional (another trader's 78.57 contracts), so counts are
 kept to the hundredth.
+
+Kalshi only takes sports buys through the API while the account's location check
+is current. It lasts about a week and only the account holder can renew it, on
+kalshi.com; `location_expires` says when it runs out. Sales that only reduce a
+position skip the check.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ CENTICENTS_PER_DOLLAR = 10_000  # shard transfers are sized in hundredths of a c
 FILL_TRIES = 3  # an order goes back for what is left this many times in all
 FILL_PAUSE_S = 1.5  # time for fresh offers to arrive before going back
 DUST = 0.005  # contracts left below this are nothing
+LOCATION_STEPS = "On kalshi.com, open your account settings, find API keys and press Verify location."
 
 
 def quarter_series(q: int, kind: str) -> str:
@@ -54,6 +60,13 @@ def quarter_series(q: int, kind: str) -> str:
 
 class KalshiError(RuntimeError):
     pass
+
+
+class LocationError(KalshiError):
+    """Kalshi turned an order away because the account's location check is missing or has run out."""
+
+    def __init__(self) -> None:
+        super().__init__(f"Kalshi needs you to verify your location again before it takes this buy. {LOCATION_STEPS} Then try again.")
 
 
 def load_private_key(pem: str):
@@ -173,6 +186,8 @@ class KalshiClient:
             if resp.status_code != 429 or method != "GET" or attempt:
                 break
             await asyncio.sleep(1.0)  # turned away for going too fast: wait, then once more
+        if resp.status_code == 403 and "attestation" in resp.text.lower():
+            raise LocationError()
         if resp.status_code >= 400:
             raise KalshiError(f"Kalshi {method} {path} -> {resp.status_code}: {resp.text[:300]}")
         return resp.json() if resp.content else {}
@@ -236,6 +251,11 @@ class KalshiClient:
             "cash": float(data.get("balance", 0)) / 100.0,
             "portfolio_value": float(data.get("portfolio_value", 0)) / 100.0,
         }
+
+    async def location_expires(self) -> Optional[datetime]:
+        """When the account's location check for API trading runs out (or did); None if never done."""
+        ts = (await self._request("GET", "/api_keys", signed=True)).get("api_key_region_expiration_ts")
+        return datetime.fromtimestamp(float(ts), timezone.utc) if ts else None
 
     async def positions(self) -> dict[str, float]:
         """Contracts held per market: positive is YES, negative is NO."""

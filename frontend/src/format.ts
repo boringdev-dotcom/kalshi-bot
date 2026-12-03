@@ -84,6 +84,20 @@ export function clockTime(iso: string | null | undefined) {
   return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
 }
 
+/** "today at 6:42 PM", "tomorrow at 6:42 PM" or "Wed, Dec 9 at 6:42 PM". */
+export function dayAndTime(iso: string) {
+  const d = new Date(iso)
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  const day =
+    d.toDateString() === new Date().toDateString()
+      ? 'today'
+      : d.toDateString() === tomorrow.toDateString()
+        ? 'tomorrow'
+        : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
+  return `${day} at ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+}
+
 export function shortDate(iso: string | null | undefined) {
   if (!iso) return '—'
   const d = new Date(iso)
