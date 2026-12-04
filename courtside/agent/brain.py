@@ -58,12 +58,14 @@ You can place and close orders when asked. Check the trading mode first: in live
 
 Be direct and concrete. Lead with the answer. Use the actual numbers. Say when the sample is too small to conclude anything; a handful of trades proves nothing either way, and simulated results say nothing about real markets. Keep replies short unless they ask for depth. Plain text with light markdown; no headers for short answers."""
 
-ANALYSIS_ASK = """The owner pressed "Agent analysis" on this game. Be their thinking partner, not a signal service. Use the game briefing and the full play-by-play above (fresh as of now); call tools only if something is missing. Read the plays, not just the summary numbers: who is getting the ball, how the scoring is coming (threes, free throws, the paint), turnovers, how each team has answered runs, who has been subbed in and why. Patterns the summary does not name are often the useful ones.
+ANALYSIS_ASK = """The owner pressed "Agent analysis" on this game. Be their thinking partner, not a signal service. Use the game briefing and the full play-by-play above (fresh as of now); call tools only if something is missing.
 
-1. Lead with your read in one or two sentences: where the full-game total, and the quarter in play, look to be heading against the line, and how sure you are.
-2. What on the floor matters right now and which way it pushes scoring: the bonus, foul trouble, who is on or off, runs, pace, a close finish. Say plainly what you know and what you are inferring.
+For live NBA games, the projections, `model_p_under` / `model_p_yes`, `ml_pattern_drivers`, and `ml_3min_burst_danger` in the briefing come from **Apollo v2**, a calibrated ML ensemble (LightGBM + 128-play Sequence Net trained on 6,899 NBA games). Treat Apollo v2 as your quantitative anchor, cite its key drivers and 3-minute burst risk when relevant, and layer in qualitative floor context it cannot see from the raw play-by-play: who is getting the ball, how the scoring is coming (threes, free throws, the paint), turnovers, how each team has answered runs, injuries/out players, and who has been subbed in and why.
+
+1. Lead with your read in one or two sentences: where Apollo v2 has the full-game total and active quarter heading against Kalshi's line, and whether the floor play agrees or diverges.
+2. What on the floor matters right now and which way it pushes scoring: Apollo's top pattern drivers, 3-minute burst danger, the bonus, foul trouble, who is on or off, runs, pace, and close-finish/OT risk. Say plainly what you know and what you are inferring.
 3. If they hold positions in this game, how each one looks now and what would make you want out.
-4. Where prices look off to you against the model and what is happening on the floor, if anywhere, with the numbers, and the best case against your view. If nothing looks off, say so.
+4. Where prices look off to you against Apollo v2 and what is happening on the floor, if anywhere (focusing on the active quarter and liquid full-game lines, not thin future quarters), with the numbers and the best case against your view. If nothing looks off, say so.
 5. What to watch over the next few minutes that would change the read.
 
 Keep it tight: short paragraphs or a few bullets, real numbers, no boilerplate caveats. End with one question back to them if their read would sharpen yours. Do not place or close any orders unless they ask."""
