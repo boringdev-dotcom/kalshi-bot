@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any, AsyncIterator, Optional
 
 import anthropic
@@ -706,6 +707,16 @@ class Brain:
         burst = ctx.get("ml_burst_prob")
         clock_str = f"Q{game.period} {game.clock}" if 1 <= game.period <= 4 else f"OT {game.clock}"
         base = {"game": game.label, "generated_at": now_iso(), "candidates": len(candidates), "dropped": 0}
+
+        # Stale-feed protection: if Kalshi just jumped >=3 pts while live score is catching up, pause 4s.
+        stale_until = float(ctx.get("feed_stale_until") or 0.0)
+        if stale_until > time.time():
+            why = ctx.get("feed_stale_reason") or "Kalshi just moved fast while live score is catching up"
+            return {
+                **base,
+                "summary": f"Apollo v2 · {why} — retry in a few seconds so you don't buy a stale line.",
+                "picks": [],
+            }
 
         # Filter strictly to Apollo v2's calibrated 85-90% band, with market agreement (ask >= 76c)
         # and a believable edge (+2c to +12c; larger gaps usually mean ESPN feed lag or missing news).

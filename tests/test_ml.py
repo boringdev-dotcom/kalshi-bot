@@ -344,3 +344,94 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
     events = asyncio.run(run_chat())
     assert called["analyze"] is True
     assert any(e["type"] == "done" and "Apollo v2" in e["message"]["text"] for e in events)
+
+
+def test_nba_cdn_parser_and_kalshi_stale_feed_guard(tmp_path):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from courtside.agent.brain import Brain
+    from courtside.config import Config
+    from courtside.db import DB
+    from courtside.domain import Rung
+    from courtside.feeds.live import LiveFeed
+    from courtside.feeds.nba_cdn import game_progress, parse_nba_clock, parse_nba_pbp, parse_nba_scoreboard
+    from courtside.ml.predictor import NBAGamePred
+
+    assert parse_nba_clock("PT07M08.00S") == (428.0, "7:08")
+    assert parse_nba_clock("PT00M02.40S") == (2.4, "2.4")
+
+    # Monotonic progress: NBA CDN with 7:02 left & higher score beats lagging ESPN at 7:08
+    p_espn = game_progress("live", 4, 428.0, 200)
+    p_cdn = game_progress("live", 4, 422.0, 203)
+    assert p_cdn > p_espn
+
+    sb = parse_nba_scoreboard({
+        "scoreboard": {
+            "games": [{
+                "gameId": "0022600340",
+                "gameStatus": 2,
+                "period": 2,
+                "gameClock": "PT04M12.00S",
+                "awayTeam": {"teamTricode": "UTA", "score": 45, "periods": [{"score": 25}, {"score": 20}]},
+                "homeTeam": {"teamTricode": "POR", "score": 48, "periods": [{"score": 24}, {"score": 24}]},
+            }]
+        }
+    })
+    assert len(sb) == 1 and sb[0]["away"] == "UTA" and sb[0]["clock"] == "4:12" and sb[0]["home_quarters"] == [24, 24]
+
+    pbp = parse_nba_pbp({
+        "game": {
+            "actions": [
+                {"period": 4, "clock": "PT05M10.00S", "teamTricode": "MIA", "actionType": "3pt", "shotResult": "Made", "isFieldGoal": 1, "scoreHome": "103", "scoreAway": "98", "description": "3PT Jump Shot"},
+                {"period": 4, "clock": "PT04M55.00S", "teamTricode": "WAS", "actionType": "foul", "subType": "personal", "scoreHome": "103", "scoreAway": "98", "description": "Personal Foul"},
+            ]
+        }
+    })
+    assert len(pbp) == 2
+    assert pbp[0]["points"] == 3 and pbp[0]["pts_att"] == 3 and pbp[0]["shooting"] is True
+    assert "Foul" in pbp[1]["kind"]
+
+    # Kalshi stale-feed detector triggers when implied line jumps >= 3 pts with unchanged score
+    g = _live_nba_game()
+    g.simulated = False
+    g.context = {"players": []}
+    g.period, g.clock, g.clock_seconds = 3, "5:00", 300.0
+    g.home.score, g.away.score = 70, 68
+    g.ladder = [
+        Rung(ticker="L218", strike=218.5, no_ask=40, no_bid=38, yes_ask=62, yes_bid=60, p_under=0.40, volume=50),
+        Rung(ticker="L222", strike=222.5, no_ask=60, no_bid=58, yes_ask=42, yes_bid=40, p_under=0.60, volume=50),
+    ]
+    feed = LiveFeed(Config(db_path=str(tmp_path / "f.db")), kalshi=SimpleNamespace())
+    feed._check_kalshi_jump(g)
+    assert "feed_stale_until" not in g.context
+
+    # Sudden +4 pt Kalshi jump while score stays 70-68 -> stale flag activates
+    g.ladder = [
+        Rung(ticker="L222", strike=222.5, no_ask=40, no_bid=38, yes_ask=62, yes_bid=60, p_under=0.40, volume=50),
+        Rung(ticker="L226", strike=226.5, no_ask=60, no_bid=58, yes_ask=42, yes_bid=40, p_under=0.60, volume=50),
+    ]
+    feed._check_kalshi_jump(g)
+    assert g.context.get("feed_stale_until", 0) > time.time()
+
+    # Pure Apollo Show favs respects the stale flag and returns no picks until score catches up
+    g.ml_pred = NBAGamePred(
+        reg_rem_mean=80.0, reg_rem_sd=9.0, p_ot=0.05, ot_mean=23.0, ot_sd=6.0,
+        burst_prob=0.15, game_margin_mean=2.0, game_margin_sd=8.0,
+        q_period=3, q_total_mean=55.0, q_total_sd=5.0, q_margin_mean=1.0, q_margin_sd=4.5,
+    )
+    db = DB(tmp_path / "b.db")
+    engine = SimpleNamespace(
+        db=db, by_id={g.id: g}, games=[g], positions=[], trades=[],
+        account=lambda: {}, settings={}, memory=SimpleNamespace(recall=lambda *a, **k: []),
+        positions_api=lambda: [], _pattern_record=lambda: {},
+    )
+    brain = Brain(Config(db_path=str(tmp_path / "b.db"), anthropic_api_key=""), engine)
+    res = asyncio.run(brain.favs(g.id))
+    assert res["picks"] == []
+    assert "catching up" in res["summary"].lower()
+
+    # Once the score updates, stale flag clears immediately
+    g.home.score = 73
+    feed._check_kalshi_jump(g)
+    assert "feed_stale_until" not in g.context

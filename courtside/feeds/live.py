@@ -20,6 +20,7 @@ from ..config import Config
 from ..domain import FanDuelOdds, Game, Rung, Team, now_iso
 from ..kalshi.client import NBA_SPREAD_SERIES, KalshiClient, cents, quarter_series
 from ..model.totals import implied_total
+from .nba_cdn import NbaCdnClient, game_progress
 from .patterns import ESPN_SUMMARY, build_context, parse_espn
 
 log = logging.getLogger(__name__)
@@ -92,10 +93,14 @@ class LiveFeed:
             ),
         }
         self._http = httpx.AsyncClient(timeout=10.0)
-        self._next = {"scores": 0.0, "kalshi": 0.0, "fanduel": 0.0}
+        self._next = {"scores": 0.0, "nba_cdn": 0.0, "kalshi": 0.0, "fanduel": 0.0}
         self._espn_lines: dict[str, FanDuelOdds] = {}
         self._next_quarter: dict[tuple[int, str], float] = {}
         self._next_patterns: dict[str, float] = {}
+        self._next_nba_pbp: dict[str, float] = {}
+        self._nba_ids: dict[str, str] = {}  # espn game_id -> official NBA.com gameId
+        self._nba_cdn = NbaCdnClient()
+        self._kalshi_hist: dict[str, list[tuple[float, float, tuple[int, int, int]]]] = {}
         self._slate: Optional[str] = None  # the day the board is showing
         self._odds_markets = "totals,spreads,h2h"
 
@@ -111,10 +116,13 @@ class LiveFeed:
         )
 
         if now >= self._next["scores"]:
-            self._next["scores"] = now + (4 if any_live else 20)
+            self._next["scores"] = now + (2.0 if any_live else 20.0)
             await self._guard("scores", self._refresh_scores)
+        if now >= self._next["nba_cdn"] and self.games:
+            self._next["nba_cdn"] = now + (1.5 if any_live else 20.0)
+            await self._refresh_nba_cdn(now)
         if now >= self._next["kalshi"]:
-            self._next["kalshi"] = now + (3 if any_live else 30)
+            self._next["kalshi"] = now + (2.5 if any_live else 30.0)
             await self._guard("kalshi", self._refresh_ladders)
         await self._refresh_quarter_markets(now, any_live)
         await self._refresh_patterns(now)
@@ -170,19 +178,31 @@ class LiveFeed:
                     sides["away"]["team"].get("location", ""),
                     sides["home"]["team"].get("location", ""),
                 )
-            game.home.score = int(sides["home"].get("score") or 0)
-            game.away.score = int(sides["away"].get("score") or 0)
-            period_now = int((ev.get("status") or {}).get("period") or 0)
-            for team, side in ((game.home, sides["home"]), (game.away, sides["away"])):
-                team.quarters = self._quarters(side, team.score, period_now)
+            new_home = int(sides["home"].get("score") or 0)
+            new_away = int(sides["away"].get("score") or 0)
             status = ev.get("status") or {}
-            state = (status.get("type") or {}).get("state", "pre")
-            game.state = {"pre": "pre", "in": "live", "post": "final"}.get(state, "pre")
-            game.period = int(status.get("period") or 0)
-            game.clock_seconds = float(status.get("clock") or 0.0)
-            game.clock = status.get("displayClock") or "0:00"
-            if game.clock_seconds == 0 and ":" in game.clock:
-                game.clock_seconds = _clock_seconds(game.clock)
+            raw_state = (status.get("type") or {}).get("state", "pre")
+            new_state = {"pre": "pre", "in": "live", "post": "final"}.get(raw_state, "pre")
+            new_period = int(status.get("period") or 0)
+            new_clock_sec = float(status.get("clock") or 0.0)
+            new_clock = status.get("displayClock") or "0:00"
+            if new_clock_sec == 0 and ":" in new_clock:
+                new_clock_sec = _clock_seconds(new_clock)
+
+            # Monotonic freshness check: never let a lagging ESPN tick rewind a fresher NBA CDN score/clock.
+            cur_prog = game_progress(game.state, game.period, game.clock_seconds, game.total)
+            espn_prog = game_progress(new_state, new_period, new_clock_sec, new_home + new_away)
+            if espn_prog >= cur_prog:
+                game.home.score = new_home
+                game.away.score = new_away
+                for team, side in ((game.home, sides["home"]), (game.away, sides["away"])):
+                    team.quarters = self._quarters(side, team.score, new_period)
+                game.state = new_state
+                game.period = new_period
+                game.clock_seconds = new_clock_sec
+                game.clock = new_clock
+                if game.context is not None:
+                    game.context["score_source"] = "espn"
 
             odds = (comp.get("odds") or [None])[0]
             if odds and odds.get("overUnder"):
@@ -201,7 +221,56 @@ class LiveFeed:
             if gid not in seen:
                 del self.games[gid]
         live = sum(1 for g in self.games.values() if g.state == "live")
-        return f"{len(self.games)} games today, {live} live"
+        cdn_note = " + NBA CDN" if self._nba_cdn.healthy else ""
+        return f"{len(self.games)} games today, {live} live (ESPN{cdn_note})"
+
+    # -- Official NBA CDN dual-feed race (scores + play-by-play, ~2-4s latency) --
+    async def _refresh_nba_cdn(self, now: float) -> None:
+        rows = await self._nba_cdn.fetch_scoreboard(self._http)
+        if rows:
+            by_pair = {(g.away.abbr, g.home.abbr): g for g in self.games.values()}
+            for r in rows:
+                game = by_pair.get((r["away"], r["home"]))
+                if game is None:
+                    continue
+                self._nba_ids[game.id] = r["nba_id"]
+                cur_prog = game_progress(game.state, game.period, game.clock_seconds, game.total)
+                cdn_prog = game_progress(r["state"], r["period"], r["clock_seconds"], r["away_score"] + r["home_score"])
+                if cdn_prog > cur_prog:
+                    game.away.score = r["away_score"]
+                    game.home.score = r["home_score"]
+                    if r["away_quarters"]:
+                        game.away.quarters = r["away_quarters"]
+                    if r["home_quarters"]:
+                        game.home.quarters = r["home_quarters"]
+                    game.state = r["state"]
+                    game.period = r["period"]
+                    game.clock_seconds = r["clock_seconds"]
+                    game.clock = r["clock"]
+                    if game.context is None:
+                        game.context = {}
+                    game.context["score_source"] = "nba_cdn"
+                    game.context.pop("feed_stale_until", None)
+                    game.context.pop("feed_stale_reason", None)
+
+        # Also poll NBA CDN play-by-play every 2s for live games (ETag -> tiny 304 when unchanged)
+        due_pbp = [
+            (g, self._nba_ids[g.id])
+            for g in self.games.values()
+            if g.state == "live" and g.id in self._nba_ids and now >= self._next_nba_pbp.get(g.id, 0.0)
+        ]
+        for g, _ in due_pbp[:6]:
+            self._next_nba_pbp[g.id] = now + 2.0
+        if due_pbp:
+            await asyncio.gather(*(self._load_nba_pbp(g, nid) for g, nid in due_pbp[:6]))
+
+    async def _load_nba_pbp(self, game: Game, nba_id: str) -> None:
+        plays = await self._nba_cdn.fetch_pbp(self._http, nba_id)
+        if plays and len(plays) >= len(game.plays):
+            game.plays = plays
+            if game.context is None:
+                game.context = {}
+            game.context["pbp_source"] = "nba_cdn"
 
     # -- players, fouls and runs (ESPN game summary) ---------------------------
     async def _refresh_patterns(self, now: float) -> None:
@@ -212,7 +281,7 @@ class LiveFeed:
         ]
         due.sort(key=lambda g: g.state != "live")  # live games first
         for game in due[:8]:
-            wait = (8 if game.period >= 3 else 15) if game.state == "live" else 600
+            wait = (4.0 if game.period >= 3 else 6.0) if game.state == "live" else 600.0
             self._next_patterns[game.id] = now + wait
         if due:
             await asyncio.gather(*(self._load_patterns(g) for g in due[:8]))
@@ -222,8 +291,16 @@ class LiveFeed:
             resp = await self._http.get(ESPN_SUMMARY, params={"event": game.id.removeprefix("nba-")}, timeout=6.0)
             resp.raise_for_status()
             snap = parse_espn(resp.json(), ABBR_FIX)
-            game.context = build_context(game, snap)
-            game.plays = snap.plays
+            prev_ctx = game.context or {}
+            ctx = build_context(game, snap)
+            for k in ("score_source", "pbp_source", "feed_stale_until", "feed_stale_reason", "ml_model", "ml_drivers", "ml_burst_prob"):
+                if k in prev_ctx and k not in ctx:
+                    ctx[k] = prev_ctx[k]
+            game.context = ctx
+            # Never overwrite a fresher NBA CDN play-by-play list with a shorter ESPN one.
+            if len(snap.plays) >= len(game.plays):
+                game.plays = snap.plays
+                game.context["pbp_source"] = "espn"
             if game.state == "final":
                 game.context["final"] = True
         except Exception as exc:  # patterns are a nice-to-have; keep the last good ones
@@ -290,7 +367,33 @@ class LiveFeed:
                 if game.pregame_total is None and game.state == "pre":
                     # No sportsbook line for this game: take the market's own.
                     game.pregame_total = implied_total(game.ladder)
+                if game.state == "live":
+                    self._check_kalshi_jump(game)
         return f"{matched}/{len(self.games)} games matched to Kalshi total markets"
+
+    def _check_kalshi_jump(self, game: Game) -> None:
+        """Detect sudden Kalshi implied-total jumps (>=3 pts in <=5s) while score hasn't moved yet."""
+        imp = implied_total(game.ladder)
+        if imp is None:
+            return
+        now_wall = time.time()
+        sig = (game.period, game.away.score, game.home.score)
+        hist = self._kalshi_hist.setdefault(game.id, [])
+        # If the score just updated, clear any prior stale-feed flag immediately
+        if hist and hist[-1][2] != sig and game.context:
+            game.context.pop("feed_stale_until", None)
+            game.context.pop("feed_stale_reason", None)
+        # Keep only the last 6 seconds of Kalshi ticks
+        hist = [h for h in hist if now_wall - h[0] <= 6.0]
+        for prev_t, prev_imp, prev_sig in hist:
+            if prev_sig == sig and abs(imp - prev_imp) >= 3.0:
+                if game.context is None:
+                    game.context = {}
+                game.context["feed_stale_until"] = now_wall + 4.5
+                game.context["feed_stale_reason"] = f"Kalshi line moved {imp - prev_imp:+.1f} pts while score is catching up"
+                break
+        hist.append((now_wall, imp, sig))
+        self._kalshi_hist[game.id] = hist
 
     # -- Kalshi full-game spreads, quarter totals and spreads ------------------
     async def _refresh_quarter_markets(self, now: float, any_live: bool) -> None:
