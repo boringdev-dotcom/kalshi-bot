@@ -206,6 +206,7 @@ export interface GamePatterns {
   teams: TeamFloor[]
   notes: PatternNote[]
   out: { team: string; names: string[] }[]
+  ml_model?: string
   ml_drivers?: MlDriver[]
   ml_burst_prob?: number
   final?: boolean

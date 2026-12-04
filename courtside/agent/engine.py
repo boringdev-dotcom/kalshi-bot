@@ -1350,7 +1350,7 @@ class Engine:
                     if ml_read["wake_claude"]:
                         top_d = "; ".join(d["text"] for d in ml_read.get("drivers") or [])
                         ml_wake = (
-                            f"ML Watch alert: calibrated win chance is {ml_read['p_win']:.0%} vs {bid}c bid "
+                            f"Apollo Watch alert: calibrated win chance is {ml_read['p_win']:.0%} vs {bid}c bid "
                             f"(3-min burst risk {ml_read['burst_prob']:.0%})"
                             + (f"; drivers: {top_d}." if top_d else ".")
                         )
@@ -1360,16 +1360,16 @@ class Engine:
                 try:
                     trade = await self.close_position(row["id"], reason="risk_exit")
                 except TradeError as exc:
-                    log.warning("ml watch autosell failed for %s: %s", row["ticker"], exc)
+                    log.warning("apollo watch autosell failed for %s: %s", row["ticker"], exc)
                 else:
                     top_d = "; ".join(d["text"] for d in ml_read.get("drivers") or [])
                     self.decide(
-                        "exit", f"ML Watch sold your {row['game_label']} {self._label(row)} at {trade['exit_price']}c",
-                        f"Trained Watch policy rated win chance at {ml_read['p_win']:.0%} vs {bid}c bid "
+                        "exit", f"Apollo Watch sold your {row['game_label']} {self._label(row)} at {trade['exit_price']}c",
+                        f"Apollo v2 rated win chance at {ml_read['p_win']:.0%} vs {bid}c bid "
                         f"({ml_read['bid_edge_cents']:+.1f}c over holding, burst risk {ml_read['burst_prob']:.0%}). "
                         f"{('Drivers: ' + top_d + '. ') if top_d else ''}{trade['pnl']:+,.2f} on the trade.",
                         game=game, ticker=row["ticker"], confidence=ml_read["p_loss"], source="model",
-                        data={"ml_win": f"{ml_read['p_win']:.0%}", "sold": f"{trade['exit_price']}c", "paid": f"{row['entry_price']}c"},
+                        data={"apollo_win": f"{ml_read['p_win']:.0%}", "sold": f"{trade['exit_price']}c", "paid": f"{row['entry_price']}c"},
                     )
                     continue
 

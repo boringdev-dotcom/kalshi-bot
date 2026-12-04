@@ -203,6 +203,7 @@ function LiveGameTimingCard({ game }: { game: Game }) {
         {game.state === 'live' && <LiveDot size={7} color={read.tone === 'coral' ? '#f2594b' : '#19c37d'} />}
         <span className={clsx('font-medium', game.state === 'live' ? 'text-white' : 'text-mute')}>{gameStatus(game)}</span>
         <Badge tone={read.tone}>{read.badge}</Badge>
+        {game.state === 'live' && game.patterns?.ml_model && <Badge tone="peri">{game.patterns.ml_model}</Badge>}
         {game.simulated && <SimTag />}
         <span className="ml-auto inline-flex items-center gap-1 text-xs text-dim group-hover:text-white">
           Open game
@@ -345,7 +346,7 @@ export default function Timing() {
   return (
     <Page
       title="Best time to buy"
-      subtitle="Live buy windows for tonight's slate. The trained NBA model updates projections and chances every 2 seconds on every live game — even before you place a bet."
+      subtitle="Live buy windows for tonight's slate, powered by Apollo v2 — updating projections and chances every 2 seconds on every live game, even before you bet."
       right={
         openNow > 0 ? (
           <Badge tone="mint">
@@ -419,11 +420,11 @@ export default function Timing() {
                 1. Look for a 2–3¢+ gap over the price
               </div>
               <p className="mt-1 text-[13px] leading-relaxed text-mute">
-                Favor picks where the model's chance beats Kalshi's ask by at least 2–3 points (e.g. ask 86¢, model says 89–92%).
+                Favor picks where Apollo's chance beats Kalshi's ask by at least 2–3 points (e.g. ask 86¢, Apollo says 89–92%).
               </p>
             </div>
             <div className="p-4 sm:p-5">
-              <div className="text-sm font-medium text-white">2. Check burst risk &amp; floor drivers</div>
+              <div className="text-sm font-medium text-white">2. Check burst risk &amp; Apollo drivers</div>
               <p className="mt-1 text-[13px] leading-relaxed text-mute">
                 For unders, watch out for early bonus free throws or a high 3-minute scoring burst risk unless you have extra cushion.
               </p>
@@ -431,7 +432,7 @@ export default function Timing() {
             <div className="p-4 sm:p-5">
               <div className="text-sm font-medium text-white">3. Turn Watch on right away</div>
               <p className="mt-1 text-[13px] leading-relaxed text-mute">
-                The trained Watch model checks open bets every 2 seconds for free and immediately wakes Claude if the game turns against you.
+                Apollo Watch checks open bets every 2 seconds for free and immediately wakes Claude if the game turns against you.
               </p>
             </div>
           </Card>

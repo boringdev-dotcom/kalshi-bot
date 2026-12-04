@@ -262,7 +262,7 @@ def ml_distribution(game: Game, pred: Any) -> TotalDist:
 
 def refresh_game(game: Game) -> Optional[TotalDist]:
     """Recompute projection, risk and ladder pricing for a game."""
-    from ..ml.predictor import get_predictor
+    from ..ml.predictor import MODEL_NAME, get_predictor
     from .quarters import price_game_spreads, refresh_quarters  # here to avoid a circular import
 
     pred = get_predictor().predict_game(game)
@@ -271,6 +271,7 @@ def refresh_game(game: Game) -> Optional[TotalDist]:
         dist = ml_distribution(game, pred)
         if game.context is None:
             game.context = {"source": "ml", "notes": [], "teams": [], "players": [], "out": []}
+        game.context["ml_model"] = MODEL_NAME
         game.context["ml_drivers"] = pred.drivers
         game.context["ml_burst_prob"] = round(pred.burst_prob, 3)
     else:

@@ -25,6 +25,7 @@ from .features import (
 )
 
 ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
+MODEL_NAME = "Apollo v2"
 
 log = logging.getLogger(__name__)
 
@@ -156,8 +157,8 @@ class NBAPredictor:
 
             self.available = True
             log.info(
-                "Loaded NBA ML pattern ensemble from %s (seq_net=%s, watch=%s)",
-                self.dir, self._ort_sess is not None, self._watch_booster is not None,
+                "Loaded %s NBA pattern ensemble from %s (seq_net=%s, watch=%s)",
+                MODEL_NAME, self.dir, self._ort_sess is not None, self._watch_booster is not None,
             )
         except Exception as exc:
             log.warning("NBA ML artifacts could not be loaded (%s); falling back to formula model", exc)

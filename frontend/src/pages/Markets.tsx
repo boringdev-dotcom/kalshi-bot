@@ -41,6 +41,7 @@ function GameCard({ game, mine }: { game: Game; mine: Position[] }) {
         {game.state === 'live' && <LiveDot size={7} />}
         <span className={clsx('font-medium', game.state === 'live' ? 'text-mint' : 'text-mute')}>{gameStatus(game)}</span>
         {game.state === 'live' && game.risk.level === 'high' && <Badge tone="coral">Tight finish</Badge>}
+        {game.state === 'live' && game.patterns?.ml_model && <Badge tone="peri">{game.patterns.ml_model}</Badge>}
         {game.simulated && <SimTag />}
         <ChevronRight size={16} className="ml-auto text-dim transition-transform group-hover:translate-x-0.5 group-hover:text-white" />
       </div>
