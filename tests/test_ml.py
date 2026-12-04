@@ -163,7 +163,7 @@ def test_show_favs_nba_timing_and_liquidity_gates(tmp_path):
     from courtside.db import DB
     from courtside.domain import Rung
 
-    def _mk_rung(ticker: str, seg: str, kind: str, strike: float, ask: int = 84, bid: int = 80, vol: float = 50.0):
+    def _mk_rung(ticker: str, seg: str, kind: str, strike: float, ask: int = 84, bid: int = 80, vol: float = 200.0):
         return Rung(
             ticker=ticker,
             strike=strike,
@@ -184,19 +184,25 @@ def test_show_favs_nba_timing_and_liquidity_gates(tmp_path):
     g.clock = "7:08"
     g.clock_seconds = 428.0
     g.home.score, g.away.score = 8, 10
-    g.ladder = [_mk_rung("FG-U228", "game", "total", 228.5)]
-    g.spreads = [_mk_rung("FG-S5", "game", "spread", 5.5)]
+    g.ladder = [_mk_rung("FG-U228", "game", "total", 228.5, vol=350.0)]
+    g.spreads = [_mk_rung("FG-S5", "game", "spread", 5.5, vol=250.0)]
     g.quarter_markets = {
         "q1": {
-            "total": [_mk_rung("Q1-U60", "q1", "total", 60.5, ask=84, bid=80, vol=40.0)],
+            "total": [
+                _mk_rung("Q1-U60", "q1", "total", 60.5, ask=84, bid=80, vol=240.0),
+                _mk_rung("Q1-THIN-VOL", "q1", "total", 61.5, ask=84, bid=80, vol=40.0),   # <100 vol -> skipped
+                _mk_rung("Q1-WIDE", "q1", "total", 62.5, ask=84, bid=75, vol=200.0),      # 9c spread > 6c -> skipped
+            ],
             "spread": [
-                _mk_rung("Q1-ZERO-VOL", "q1", "spread", 6.5, ask=84, bid=80, vol=0.0),
-                _mk_rung("Q1-WIDE", "q1", "spread", 7.5, ask=84, bid=65, vol=25.0),
+                _mk_rung("Q1-SPREAD", "q1", "spread", 6.5, ask=84, bid=80, vol=250.0),    # quarter spread -> skipped
             ],
         },
-        "q2": {"spread": [_mk_rung("Q2-S10", "q2", "spread", 10.5, ask=84, bid=80, vol=50.0)]},
-        "q3": {"spread": [_mk_rung("Q3-S10", "q3", "spread", 10.5, ask=83, bid=80, vol=50.0)]},
-        "q4": {"total": [_mk_rung("Q4-U58", "q4", "total", 58.5, ask=84, bid=80, vol=50.0)]},
+        "q2": {"total": [_mk_rung("Q2-U58", "q2", "total", 58.5, ask=84, bid=80, vol=200.0)]},
+        "q3": {
+            "total": [_mk_rung("Q3-U57", "q3", "total", 57.5, ask=83, bid=80, vol=200.0)],
+            "spread": [_mk_rung("Q3-S10", "q3", "spread", 10.5, ask=83, bid=80, vol=200.0)],
+        },
+        "q4": {"total": [_mk_rung("Q4-U58", "q4", "total", 58.5, ask=84, bid=80, vol=200.0)]},
     }
 
     db = DB(tmp_path / "test.db")
@@ -214,17 +220,17 @@ def test_show_favs_nba_timing_and_liquidity_gates(tmp_path):
     )
     brain = Brain(Config(db_path=str(tmp_path / "test.db"), anthropic_api_key=""), engine)
 
-    # 1. Q1 live: ONLY liquid live Q1 market passes (no Q2/Q3/Q4, no full-game, no zero-vol/wide books)
+    # 1. Q1 live: ONLY liquid live Q1 total passes (no Q2/Q3/Q4, no full-game, no quarter spreads, no low-vol/wide books)
     _, _, cands_q1 = brain._fav_candidates(g.id)
     assert [c["ticker"] for c in cands_q1] == ["Q1-U60"]
 
-    # 2. Q3 live: live Q3 + full-game pass; Q1/Q2 (final) and Q4 (upcoming) excluded
+    # 2. Q3 live: live Q3 total + full-game pass; Q3 spread, Q1/Q2 (final), and Q4 (upcoming) excluded
     g.period = 3
     g.clock = "5:30"
     g.clock_seconds = 330.0
     _, _, cands_q3 = brain._fav_candidates(g.id)
     tickers_q3 = {c["ticker"] for c in cands_q3}
-    assert tickers_q3 == {"FG-U228", "FG-S5", "Q3-S10"}
+    assert tickers_q3 == {"FG-U228", "FG-S5", "Q3-U57"}
 
     # 3. Close late Q4 (<=3:30, margin <=8): fresh unders on totals excluded, spreads still allowed
     g.period = 4
@@ -245,7 +251,7 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
     from courtside.domain import Rung
     from courtside.ml.predictor import NBAGamePred
 
-    def _mk_rung(ticker: str, seg: str, kind: str, strike: float, ask: int, bid: int, p_under: float, vol: float = 50.0):
+    def _mk_rung(ticker: str, seg: str, kind: str, strike: float, ask: int, bid: int, p_under: float, vol: float = 200.0):
         return Rung(
             ticker=ticker, strike=strike, segment=seg, kind=kind,
             no_ask=ask, no_bid=bid, yes_ask=100 - bid, yes_bid=100 - ask,
@@ -296,18 +302,19 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
     )
 
     # 1. Pure Apollo v2 Show favs works with NO Anthropic or OpenRouter keys at all
+    # (quarter spread Q1-S9 and 65c lag trap Q1-U58-LAG are both excluded!)
     brain = Brain(Config(db_path=str(tmp_path / "test.db"), anthropic_api_key="", openrouter_api_key=""), engine)
     res = asyncio.run(brain.favs(g.id))
     assert "Apollo v2" in res["summary"]
-    assert [p["ticker"] for p in res["picks"]] == ["Q1-U60", "Q1-S9"]
+    assert [p["ticker"] for p in res["picks"]] == ["Q1-U60"]
     assert res["picks"][0]["confidence"] == 0.89
     assert "Apollo v2" in res["picks"][0]["reason"]
     assert "Slow 5-min pace" in res["picks"][0]["reason"]
 
-    # Verify picks were persisted to favs_log (and 65c lag trap was NOT logged)
+    # Verify pick was persisted to favs_log (and 65c lag trap / quarter spread were NOT logged)
     logged = brain.favs_log()
-    assert logged["summary"]["total"] == 2
-    assert {it["ticker"] for it in logged["items"]} == {"Q1-U60", "Q1-S9"}
+    assert logged["summary"]["total"] == 1
+    assert {it["ticker"] for it in logged["items"]} == {"Q1-U60"}
     assert all(it["period"] == 1 and it["clock"] == "6:40" and it["source"] == "apollo_v2" for it in logged["items"])
 
     # 2. With OPENROUTER_API_KEY, NBA Watch and NBA Analyze route through OpenRouter (GPT-5.6 Sol)

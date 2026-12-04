@@ -122,7 +122,7 @@ class LiveFeed:
             self._next["nba_cdn"] = now + (1.5 if any_live else 20.0)
             await self._refresh_nba_cdn(now)
         if now >= self._next["kalshi"]:
-            self._next["kalshi"] = now + (2.5 if any_live else 30.0)
+            self._next["kalshi"] = now + (3.0 if any_live else 30.0)
             await self._guard("kalshi", self._refresh_ladders)
         await self._refresh_quarter_markets(now, any_live)
         await self._refresh_patterns(now)
@@ -397,33 +397,59 @@ class LiveFeed:
 
     # -- Kalshi full-game spreads, quarter totals and spreads ------------------
     async def _refresh_quarter_markets(self, now: float, any_live: bool) -> None:
-        """Nine more series (full-game spread, four quarters x total/spread), each on its own clock.
+        """Nine more series (full-game spread, four quarters x total/spread), paced to avoid Kalshi 429s.
 
-        The full-game spread and the quarter being played (and the next one
-        when a quarter is nearly over) refresh fast enough to trade off; the
-        rest tick over slowly.
+        Hot series (full-game spread + currently live quarter) refresh every ~5s; cold/inactive
+        quarters trickle in at most 1 per tick every 2-4 min so we never burst 9 requests at once.
         """
         if not self.games:
             return
-        hot: set[int] = {0}  # 0 is the full game: always in play while a game is live
+        hot: set[int] = {0} if any_live else set()
         for g in self.games.values():
             if g.state == "live" and 1 <= g.period <= 4:
                 hot.add(g.period)
-                if g.clock_seconds <= 150 and g.period < 4:
+                if g.clock_seconds <= 120 and g.period < 4:
                     hot.add(g.period + 1)
-        due = []
+
+        initial_due: list[tuple[int, str]] = []
+        hot_due: list[tuple[int, str]] = []
+        cold_due: list[tuple[int, str]] = []
         for q, kind in [(0, "spread")] + [(q, k) for q in (1, 2, 3, 4) for k in ("total", "spread")]:
-            if now >= self._next_quarter.get((q, kind), 0.0):
-                self._next_quarter[(q, kind)] = now + (4 if (q in hot and any_live) else 45 if any_live else 120)
-                due.append((q, kind))
-        if not due:
+            if (q, kind) not in self._next_quarter:
+                initial_due.append((q, kind))
+            elif now >= self._next_quarter[(q, kind)]:
+                if q in hot:
+                    hot_due.append((q, kind))
+                else:
+                    cold_due.append((q, kind))
+
+        # Initial load fetches sequentially (150ms apart, zero burst); ongoing ticks cap to 2 hot + 1 cold.
+        if initial_due:
+            batch = initial_due
+            gap_s = 0.15
+        else:
+            batch = hot_due[:2] + (cold_due[:1] if len(hot_due) < 2 else [])
+            gap_s = 0.25
+        if not batch:
             return
-        series = [NBA_SPREAD_SERIES if q == 0 else quarter_series(q, k) for q, k in due]
-        results = await asyncio.gather(*(self.kalshi.events(s) for s in series), return_exceptions=True)
-        for (q, kind), events in zip(due, results):
+        for idx, (q, kind) in enumerate(batch):
+            if idx > 0:
+                await asyncio.sleep(gap_s)
+            is_hot = q in hot
+            # Stagger cold timers slightly so they never expire together in one burst.
+            stagger = (q * 2 + (1 if kind == "spread" else 0)) * 7.0
+            self._next_quarter[(q, kind)] = now + (
+                5.0 if (is_hot and any_live) else (120.0 + stagger) if any_live else (240.0 + stagger)
+            )
             segment = "game" if q == 0 else f"q{q}"
-            if isinstance(events, Exception):
-                log.warning("Kalshi %s %s fetch failed: %s", segment, kind, events)
+            series = NBA_SPREAD_SERIES if q == 0 else quarter_series(q, kind)
+            try:
+                events = await self.kalshi.events(series)
+            except Exception as exc:
+                # Back off slightly longer on 429 so we recover cleanly instead of retrying immediately.
+                if "429" in str(exc):
+                    self._next_quarter[(q, kind)] = now + 20.0
+                log.warning("Kalshi %s %s fetch failed: %s", segment, kind, exc)
                 continue
             for game in self.games.values():
                 event = self._match_event(game, events)

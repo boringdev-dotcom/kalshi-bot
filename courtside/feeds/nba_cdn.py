@@ -189,11 +189,13 @@ def parse_nba_pbp(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 class NbaCdnClient:
-    """ETag-aware NBA CDN live poller with automatic backoff on 403/429."""
+    """ETag-aware NBA CDN live poller with exponential backoff on 403/429."""
 
-    def __init__(self, backoff_s: float = 90.0) -> None:
+    def __init__(self, backoff_s: float = 300.0, max_backoff_s: float = 1800.0) -> None:
         self._etags: dict[str, str] = {}
         self._backoff_s = backoff_s
+        self._max_backoff_s = max_backoff_s
+        self._cur_backoff_s = backoff_s
         self._backoff_until = 0.0
         self.healthy = False
         self.last_status = "Waiting for NBA CDN"
@@ -213,17 +215,21 @@ class NbaCdnClient:
             resp = await http.get(url, headers=headers, timeout=timeout)
             if resp.status_code == 304:
                 self.healthy = True
+                self._cur_backoff_s = self._backoff_s
                 return None
             if resp.status_code in (403, 429):
-                self._backoff_until = time.monotonic() + self._backoff_s
+                wait = self._cur_backoff_s
+                self._backoff_until = time.monotonic() + wait
+                self._cur_backoff_s = min(self._max_backoff_s, wait * 2.0)
                 self.healthy = False
                 self.last_status = f"NBA CDN HTTP {resp.status_code} (using ESPN fallback)"
-                log.info("NBA CDN returned %s; backing off %ss and using ESPN", resp.status_code, int(self._backoff_s))
+                log.info("NBA CDN returned %s; backing off %ds and using ESPN", resp.status_code, int(wait))
                 return None
             resp.raise_for_status()
             if resp.headers.get("etag"):
                 self._etags[url] = resp.headers["etag"]
             self.healthy = True
+            self._cur_backoff_s = self._backoff_s
             return resp.json()
         except Exception as exc:
             self.healthy = False

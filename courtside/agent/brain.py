@@ -118,6 +118,8 @@ FAV_MIN, FAV_MAX = 0.85, 0.90  # the owner's band: likely enough to trust, not s
 APOLLO_FAV_MIN_ASK = 76        # market must also agree it's a heavy favorite (blocks 65c feed-lag traps)
 APOLLO_FAV_MIN_EDGE_CENTS = 2.0  # require >= +2c edge so Kalshi fees don't eat the whole margin
 APOLLO_FAV_MAX_EDGE_CENTS = 12.0  # >12c gap vs live Kalshi is usually feed lag or missing news, not free edge
+LIVE_FAV_MIN_VOLUME = 100.0    # require real market depth so Watch can actually exit if a game turns
+LIVE_FAV_MAX_SPREAD_CENTS = 6  # tight bid-ask spread (<=6c) avoids thin traps and heavy exit slippage
 
 FAVS_ASK = """The owner pressed "Show favs" on this game. Go through every candidate line below and pick their favourite bets right now.
 
@@ -607,16 +609,20 @@ class Brain:
             for seg, kinds in game.quarter_markets.items():
                 if game.quarter_status(int(seg[1])) != "live":
                     continue
+                # Quarter spreads on Kalshi have thin books (Watch can get trapped on exits) and
+                # much higher variance than totals — keep Show favs on liquid quarter totals.
                 for kind, rs in kinds.items():
+                    if kind == "spread":
+                        continue
                     rungs += [(r, f"{seg.upper()} {kind}") for r in rs]
 
         def add_nba(r: Any, side: str, where: str, ask: Optional[int], bid: Optional[int], p: Optional[float]) -> None:
             # Skip fresh unders in overtime or tight late Q4 foul/OT windows (matches Timing rules).
             if side == "under" and "total" in where and (in_ot or close_late_q4):
                 return
-            # Skip dead / wide-spread books on live Kalshi markets (sim games have volume=0).
+            # Require real exit liquidity on live Kalshi markets (sim games have volume=0).
             if not game.simulated:
-                if r.volume <= 0 or bid is None or ask is None or (ask - bid) > 12:
+                if r.volume < LIVE_FAV_MIN_VOLUME or bid is None or ask is None or (ask - bid) > LIVE_FAV_MAX_SPREAD_CENTS:
                     return
             add(r.ticker, side, r.label(side), where, ask, bid, p, r.volume)
 
