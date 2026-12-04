@@ -944,6 +944,18 @@ class Engine:
                 value = self.by_id[row["game_id"]].settle_value(row["segment"], row["kind"], row["team"])
                 if value is not None:
                     self._grade_exit(row, value)
+            ungraded_favs = self.db.query(
+                f"SELECT * FROM favs_log WHERE sport='nba' AND outcome IS NULL AND strike IS NOT NULL AND game_id IN ({marks})",
+                list(self.by_id),
+            )
+            for row in ungraded_favs:
+                value = self.by_id[row["game_id"]].settle_value(row["segment"], row["kind"], row["team"])
+                if value is not None:
+                    won = self._won(row, value)
+                    self.db.execute(
+                        "UPDATE favs_log SET outcome=?, final_value=?, graded_at=? WHERE id=?",
+                        ["won" if won else "lost", value, now_iso(), row["id"]],
+                    )
         finals = [g.id for g in self.games if g.state == "final"]
         for gid in finals:
             self._cooldown.discard(gid)

@@ -4,6 +4,7 @@ import type {
   ChatEvent,
   ChatMessage,
   Decision,
+  FavsLogPayload,
   Game,
   GameDetail,
   LearningState,
@@ -142,6 +143,7 @@ export const api = {
   chatHistory: () => req<ChatMessage[]>('/chat/history'),
   clearChat: () => req<{ ok: true }>('/chat/history', json('DELETE')),
   benchmarks: () => req<BenchmarksPayload>('/benchmarks'),
+  favsLog: (limit = 100) => req<FavsLogPayload>(`/favs/log${qs({ limit })}`),
 }
 
 /** POST /api/chat and feed each server-sent `ChatEvent` to `onEvent`. */

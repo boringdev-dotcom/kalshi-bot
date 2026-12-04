@@ -215,6 +215,40 @@ CREATE TABLE IF NOT EXISTS watch_snapshots (
   action TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_watch_snapshots_pos ON watch_snapshots(position_id);
+
+-- Permanent audit log of every Show favs pick (at what clock/score, why, ask price, and Won/Lost outcome).
+CREATE TABLE IF NOT EXISTS favs_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  game_id TEXT NOT NULL,
+  game_label TEXT NOT NULL,
+  sport TEXT NOT NULL DEFAULT 'nba',
+  source TEXT NOT NULL DEFAULT 'apollo_v2',
+  period INTEGER,
+  clock TEXT,
+  score TEXT,
+  ticker TEXT NOT NULL,
+  segment TEXT NOT NULL DEFAULT 'game',
+  kind TEXT NOT NULL DEFAULT 'total',
+  team TEXT,
+  strike REAL,
+  side TEXT NOT NULL,
+  label TEXT NOT NULL,
+  where_label TEXT NOT NULL,
+  ask INTEGER NOT NULL,
+  bid INTEGER,
+  model_p REAL NOT NULL,
+  confidence REAL NOT NULL,
+  edge REAL NOT NULL,
+  burst_prob REAL,
+  volume REAL DEFAULT 0,
+  reason TEXT NOT NULL,
+  outcome TEXT,
+  final_value REAL,
+  graded_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_favs_log_game ON favs_log(game_id, outcome);
+CREATE INDEX IF NOT EXISTS idx_favs_log_ts ON favs_log(ts);
 """
 
 # Columns added after a database may already exist: (table, column, definition).

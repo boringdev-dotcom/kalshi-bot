@@ -400,6 +400,11 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
             log.exception("favs failed")
             raise HTTPException(502, f"The agent could not pick right now: {type(exc).__name__}")
 
+    @app.get("/api/favs/log")
+    async def favs_log(limit: int = 100) -> dict[str, Any]:
+        """Permanent audit log of Show favs picks and their graded Won/Lost outcomes."""
+        return brain.favs_log(limit=max(1, min(limit, 500)))
+
     @app.get("/api/favs/{game_id}")
     async def favs_state(game_id: str) -> dict[str, Any]:
         """The last favs picked on this game, and whether a pick is running, for a page coming back."""

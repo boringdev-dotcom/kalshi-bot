@@ -704,3 +704,47 @@ export interface BenchmarksPayload {
     pnl_gain_cents?: number
   }
 }
+
+export interface FavsLogItem {
+  id: number
+  ts: string
+  game_id: string
+  game_label: string
+  sport: string
+  source: string
+  period: number | null
+  clock: string | null
+  score: string | null
+  ticker: string
+  segment: string
+  kind: string
+  team: string | null
+  strike: number | null
+  side: string
+  label: string
+  where_label: string
+  ask: number
+  bid: number | null
+  model_p: number
+  confidence: number
+  edge: number
+  burst_prob: number | null
+  volume: number
+  reason: string
+  outcome: 'won' | 'lost' | null
+  final_value: number | null
+  graded_at: string | null
+}
+
+export interface FavsLogPayload {
+  summary: {
+    total: number
+    graded: number
+    won: number
+    lost: number
+    pending: number
+    win_rate: number | null
+    sim_pnl_cents: number
+  }
+  items: FavsLogItem[]
+}

@@ -4,7 +4,7 @@ import { ArrowDownRight, ArrowUpRight, Gauge, ShieldCheck, Sparkles, TrendingUp,
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError } from '../../api'
 import { Badge, Card, Empty, SectionTitle, Segmented, Skeleton, Stat } from '../../components/ui'
-import type { BenchmarksPayload, FrontierModelResult, WeeklyBenchmarkRun } from '../../types'
+import type { BenchmarksPayload, FavsLogPayload, FrontierModelResult, WeeklyBenchmarkRun } from '../../types'
 
 type FrontierMetric = 'mae' | 'pnl' | 'win_rate' | 'logloss' | 'speed'
 type WeeklyMetric = 'q4_rmse' | 'all_q_rmse' | 'watch_pnl' | 'watch_prec' | 'ultra_win'
@@ -898,10 +898,94 @@ function ComparisonTable({ models }: { models: FrontierModelResult[] }) {
   )
 }
 
+/* ───────────────────────── 6. Live Show Favs Audit Log ───────────────────────── */
+
+function ShowFavsAuditLog({ log }: { log: FavsLogPayload | null }) {
+  if (!log) return null
+  const s = log.summary
+  return (
+    <Card className="overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hair px-5 py-4">
+        <div>
+          <h2 className="text-[15px] font-semibold text-white">Live Show favs audit log</h2>
+          <p className="hint mt-0.5">
+            Every Show favs pick saved with exact clock, score, ask, and Apollo reason — auto-graded when each quarter/game ends.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="slate" className="num">
+            {s.total} logged
+          </Badge>
+          {s.graded > 0 && (
+            <>
+              <Badge tone={s.win_rate != null && s.win_rate >= 0.88 ? 'mint' : 'gold'} className="num">
+                {s.won}W–{s.lost}L ({((s.win_rate ?? 0) * 100).toFixed(1)}%)
+              </Badge>
+              <Badge tone={s.sim_pnl_cents >= 0 ? 'mint' : 'coral'} className="num">
+                {fmtCents(s.sim_pnl_cents)}
+              </Badge>
+            </>
+          )}
+        </div>
+      </div>
+
+      {log.items.length === 0 ? (
+        <div className="px-5 py-6 text-xs text-dim">
+          No live Show favs picks logged yet. Every time you press Show favs on a real game, each pick will appear here and auto-grade once finished.
+        </div>
+      ) : (
+        <div className="divide-y divide-hair">
+          {log.items.slice(0, 40).map((item) => {
+            const qLabel =
+              item.period != null && item.clock
+                ? item.period <= 4
+                  ? `Q${item.period} ${item.clock}`
+                  : `OT ${item.clock}`
+                : item.clock || ''
+            const edgeCents = Math.round(item.edge * 100)
+            return (
+              <div key={item.id} className="flex flex-col gap-1.5 px-5 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                    <span className="font-semibold text-white">{item.label}</span>
+                    <Badge tone="slate">{item.where_label}</Badge>
+                    <span className="num font-medium text-slate-200">{item.ask}¢</span>
+                    <span className="num text-xs text-mint">
+                      model {Math.round(item.model_p * 100)}% ({edgeCents >= 0 ? '+' : ''}
+                      {edgeCents}¢)
+                    </span>
+                    <Badge tone={item.outcome === 'won' ? 'mint' : item.outcome === 'lost' ? 'coral' : 'slate'}>
+                      {item.outcome === 'won'
+                        ? `Won${item.final_value != null ? ` (${item.final_value})` : ''}`
+                        : item.outcome === 'lost'
+                          ? `Lost${item.final_value != null ? ` (${item.final_value})` : ''}`
+                          : 'Pending'}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-mute">{item.reason}</p>
+                </div>
+                <div className="shrink-0 text-left text-[11px] text-dim sm:text-right">
+                  <div className="font-medium text-slate-300">
+                    {item.score || item.game_label} {qLabel ? `· ${qLabel}` : ''}
+                  </div>
+                  <div className="num mt-0.5">
+                    {item.source === 'apollo_v2' ? 'Apollo v2' : 'Claude'} · {item.ts.slice(0, 16).replace('T', ' ')}Z
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </Card>
+  )
+}
+
 /* ───────────────────────── Main Benchmarks Tab ───────────────────────── */
 
 export default function BenchmarksTab() {
   const [data, setData] = useState<BenchmarksPayload | null>(null)
+  const [favsLog, setFavsLog] = useState<FavsLogPayload | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -913,6 +997,14 @@ export default function BenchmarksTab() {
       })
       .catch((e) => {
         if (alive) setError(e instanceof ApiError ? e.message : 'Could not load benchmarks')
+      })
+    api
+      .favsLog(100)
+      .then((res) => {
+        if (alive) setFavsLog(res)
+      })
+      .catch(() => {
+        /* non-fatal */
       })
     return () => {
       alive = false
@@ -1011,6 +1103,9 @@ export default function BenchmarksTab() {
 
       {/* Weekly Progress Tracker */}
       <WeeklyProgressChart runs={data.weekly_runs} />
+
+      {/* Live Show favs permanent audit log */}
+      <ShowFavsAuditLog log={favsLog} />
 
       {/* Full season 818-game breakdown */}
       <HoldoutBreakdown data={data} />

@@ -270,9 +270,11 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
     g.quarter_markets = {
         "q1": {
             "total": [
-                _mk_rung("Q1-U60", "q1", "total", 60.5, ask=84, bid=81, p_under=0.89),   # +5c edge
+                _mk_rung("Q1-U60", "q1", "total", 60.5, ask=84, bid=81, p_under=0.89),   # +5c edge (valid!)
                 _mk_rung("Q1-U61", "q1", "total", 61.5, ask=88, bid=85, p_under=0.90),   # +2c edge (duplicate bucket)
                 _mk_rung("Q1-U65", "q1", "total", 65.5, ask=92, bid=90, p_under=0.95),   # >90% excluded
+                _mk_rung("Q1-U58-LAG", "q1", "total", 58.5, ask=65, bid=62, p_under=0.88),  # 65c / +23c gap -> blocked!
+                _mk_rung("Q1-U59-THIN", "q1", "total", 59.5, ask=88, bid=85, p_under=0.89),  # +1c edge -> blocked!
             ],
             "spread": [_mk_rung("Q1-S9", "q1", "spread", 9.5, ask=83, bid=80, p_under=0.87)],  # +4c edge
         }
@@ -301,6 +303,12 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
     assert res["picks"][0]["confidence"] == 0.89
     assert "Apollo v2" in res["picks"][0]["reason"]
     assert "Slow 5-min pace" in res["picks"][0]["reason"]
+
+    # Verify picks were persisted to favs_log (and 65c lag trap was NOT logged)
+    logged = brain.favs_log()
+    assert logged["summary"]["total"] == 2
+    assert {it["ticker"] for it in logged["items"]} == {"Q1-U60", "Q1-S9"}
+    assert all(it["period"] == 1 and it["clock"] == "6:40" and it["source"] == "apollo_v2" for it in logged["items"])
 
     # 2. With OPENROUTER_API_KEY, NBA Watch and NBA Analyze route through OpenRouter (GPT-5.6 Sol)
     or_brain = Brain(

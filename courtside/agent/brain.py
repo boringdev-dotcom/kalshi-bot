@@ -114,6 +114,9 @@ SOCCER_ANALYSIS_ASK = """The owner pressed "Agent analysis" on this soccer match
 Keep it tight: short paragraphs or a few bullets, real numbers, no boilerplate caveats. End with one question back to them if their read would sharpen yours. Do not place or close any orders unless they ask."""
 
 FAV_MIN, FAV_MAX = 0.85, 0.90  # the owner's band: likely enough to trust, not so sure the price leaves no profit
+APOLLO_FAV_MIN_ASK = 76        # market must also agree it's a heavy favorite (blocks 65c feed-lag traps)
+APOLLO_FAV_MIN_EDGE_CENTS = 2.0  # require >= +2c edge so Kalshi fees don't eat the whole margin
+APOLLO_FAV_MAX_EDGE_CENTS = 12.0  # >12c gap vs live Kalshi is usually feed lag or missing news, not free edge
 
 FAVS_ASK = """The owner pressed "Show favs" on this game. Go through every candidate line below and pick their favourite bets right now.
 
@@ -704,11 +707,20 @@ class Brain:
         clock_str = f"Q{game.period} {game.clock}" if 1 <= game.period <= 4 else f"OT {game.clock}"
         base = {"game": game.label, "generated_at": now_iso(), "candidates": len(candidates), "dropped": 0}
 
-        # Filter strictly to Apollo v2's calibrated 85-90% band with >=1c profit edge.
-        qualifying = [
-            c for c in candidates
-            if FAV_MIN - 1e-9 <= c["model_p"] <= FAV_MAX + 1e-9 and c["ask"] <= c["model_p"] * 100 - 1
-        ]
+        # Filter strictly to Apollo v2's calibrated 85-90% band, with market agreement (ask >= 76c)
+        # and a believable edge (+2c to +12c; larger gaps usually mean ESPN feed lag or missing news).
+        qualifying = []
+        skipped_gap = 0
+        for c in candidates:
+            if not (FAV_MIN - 1e-9 <= c["model_p"] <= FAV_MAX + 1e-9):
+                continue
+            edge_c = c["model_p"] * 100.0 - c["ask"]
+            if edge_c < APOLLO_FAV_MIN_EDGE_CENTS - 1e-9:
+                continue
+            if c["ask"] < APOLLO_FAV_MIN_ASK or edge_c > APOLLO_FAV_MAX_EDGE_CENTS + 1e-9:
+                skipped_gap += 1
+                continue
+            qualifying.append(c)
         # Keep the best strike per (where, side) bucket to avoid near-duplicates.
         best_by_bucket: dict[tuple[str, str], dict[str, Any]] = {}
         for c in qualifying:
@@ -770,9 +782,97 @@ class Brain:
         if picks:
             n = len(picks)
             summary = f"Apollo v2 · {score_str} · {n} calibrated {'pick' if n == 1 else 'picks'} in your 85–90% band{burst_str}."
+        elif skipped_gap:
+            summary = (
+                f"Apollo v2 · {score_str} · Skipped {skipped_gap} wide-gap "
+                f"{'line' if skipped_gap == 1 else 'lines'} (ask <{APOLLO_FAV_MIN_ASK}c or >{int(APOLLO_FAV_MAX_EDGE_CENTS)}c off market — likely feed lag){burst_str}."
+            )
         else:
             summary = f"Apollo v2 · {score_str} · No active liquid line is mispriced in your 85–90% band right now{burst_str}."
-        return {**base, "summary": summary, "picks": picks, "dropped": max(0, len(qualifying) - len(picks))}
+        return {**base, "summary": summary, "picks": picks, "dropped": max(0, len(qualifying) - len(picks)) + skipped_gap}
+
+    def _log_favs(self, game_id: str, result: dict[str, Any], *, source: str) -> None:
+        """Persist Show favs picks to `favs_log` (deduping repeated clicks within 60s)."""
+        picks = result.get("picks") or []
+        if not picks or not hasattr(self.engine, "db"):
+            return
+        db = self.engine.db
+        is_soccer = self.soccer is not None and game_id in self.soccer.by_id
+        game = None if is_soccer else self.engine.by_id.get(game_id)
+        match = self.soccer.by_id.get(game_id) if is_soccer else None
+        if game is not None and game.simulated:
+            return
+        ts = result.get("generated_at") or now_iso()
+        period = game.period if game is not None else (match.period if match is not None else None)
+        clock = game.clock if game is not None else (f"{match.minute}'" if match is not None else None)
+        score = (
+            f"{game.away.abbr} {game.away.score}–{game.home.score} {game.home.abbr}"
+            if game is not None
+            else (f"{match.home.abbr} {match.home.score}–{match.away.score} {match.away.abbr}" if match is not None else None)
+        )
+        burst = (game.context or {}).get("ml_burst_prob") if game is not None else None
+        for p in picks:
+            rung = game.rung(p["ticker"]) if game is not None else None
+            # Avoid duplicating identical picks if the user double-taps Show favs within 60s
+            recent = db.one(
+                "SELECT ts FROM favs_log WHERE game_id=? AND ticker=? AND side=? AND ask=? ORDER BY id DESC LIMIT 1",
+                [game_id, p["ticker"], p["side"], p["ask"]],
+            )
+            if recent and recent.get("ts") and str(recent["ts"])[:16] == str(ts)[:16]:
+                continue
+            db.insert("favs_log", {
+                "ts": ts,
+                "game_id": game_id,
+                "game_label": result.get("game") or (game.label if game else (match.label if match else game_id)),
+                "sport": "soccer" if is_soccer else "nba",
+                "source": source,
+                "period": period,
+                "clock": clock,
+                "score": score,
+                "ticker": p["ticker"],
+                "segment": rung.segment if rung else "game",
+                "kind": rung.kind if rung else "total",
+                "team": rung.team if rung else None,
+                "strike": rung.strike if rung else None,
+                "side": p["side"],
+                "label": p["label"],
+                "where_label": p["where"],
+                "ask": int(p["ask"]),
+                "bid": rung.bid(p["side"]) if rung else None,
+                "model_p": float(p["model_p"]),
+                "confidence": float(p["confidence"]),
+                "edge": float(p["edge"]),
+                "burst_prob": float(burst) if burst is not None else None,
+                "volume": float(rung.volume) if rung else 0.0,
+                "reason": p["reason"],
+            })
+
+    def favs_log(self, limit: int = 100) -> dict[str, Any]:
+        """Return persisted Show favs history and live graded hit-rate stats."""
+        rows = self.engine.db.query("SELECT * FROM favs_log ORDER BY id DESC LIMIT ?", [limit])
+        all_rows = self.engine.db.query("SELECT ask, outcome FROM favs_log")
+        won = sum(1 for r in all_rows if r["outcome"] == "won")
+        lost = sum(1 for r in all_rows if r["outcome"] == "lost")
+        graded = won + lost
+        sim_pnl = 0.0
+        for r in all_rows:
+            if r["outcome"] not in ("won", "lost"):
+                continue
+            ask = float(r["ask"])
+            fee = 7.0 * (ask / 100.0) * (1.0 - ask / 100.0)
+            sim_pnl += (100.0 if r["outcome"] == "won" else 0.0) - (ask + fee)
+        return {
+            "summary": {
+                "total": len(all_rows),
+                "graded": graded,
+                "won": won,
+                "lost": lost,
+                "pending": len(all_rows) - graded,
+                "win_rate": round(won / graded, 4) if graded else None,
+                "sim_pnl_cents": round(sim_pnl, 1),
+            },
+            "items": rows,
+        }
 
     async def favs(self, game_id: str) -> dict[str, Any]:
         """The agent's favourite bets on one game right now: confidence 85-90%, priced below it, with a reason each.
@@ -804,7 +904,9 @@ class Brain:
         game = None if is_soccer else self.engine.by_id.get(game_id)
         if game is not None and game.state == "live" and game.ml_pred is not None:
             _, _, candidates = self._fav_candidates(game_id)
-            return self._apollo_favs(game, candidates)
+            out = self._apollo_favs(game, candidates)
+            self._log_favs(game_id, out, source="apollo_v2")
+            return out
         if not self.available:
             raise ValueError("Claude is not connected. Add ANTHROPIC_API_KEY to the server.")
         label, context, candidates = self._fav_candidates(game_id)
@@ -847,7 +949,9 @@ class Brain:
                 "confidence": round(conf, 3), "model_p": c["model_p"], "edge": round(conf - c["ask"] / 100.0, 3),
                 "reason": " ".join(str(p.get("reason") or "").split()),
             })
-        return {**base, "summary": " ".join(str(data.get("summary") or "").split()), "picks": picks, "dropped": dropped}
+        out = {**base, "summary": " ".join(str(data.get("summary") or "").split()), "picks": picks, "dropped": dropped}
+        self._log_favs(game_id, out, source="claude")
+        return out
 
     async def chat(self, message: str, game_id: Optional[str] = None, analysis: bool = False) -> AsyncIterator[dict[str, Any]]:
         """Run one user turn. Yields ChatEvent dicts; persists both sides of the turn.
