@@ -471,15 +471,35 @@ class Brain:
         game = self.engine.by_id.get(game_id)
         if game is None:
             raise ValueError("No such game on the board")
-        rungs = [(r, "full game total") for r in game.ladder] + [(r, "full game spread") for r in game.spreads]
-        for seg, kinds in game.quarter_markets.items():
-            if game.quarter_status(int(seg[1])) == "final":
-                continue
-            for kind, rs in kinds.items():
-                rungs += [(r, f"{seg.upper()} {kind}") for r in rs]
+
+        live = game.state == "live"
+        in_ot = live and game.period > 4
+        close_late_q4 = live and game.period == 4 and game.clock_seconds <= 210 and game.margin <= 8
+        include_full_game = not (live and game.period == 1)
+
+        rungs: list[tuple[Any, str]] = []
+        if include_full_game:
+            rungs += [(r, "full game total") for r in game.ladder] + [(r, "full game spread") for r in game.spreads]
+        if live and not in_ot:
+            for seg, kinds in game.quarter_markets.items():
+                if game.quarter_status(int(seg[1])) != "live":
+                    continue
+                for kind, rs in kinds.items():
+                    rungs += [(r, f"{seg.upper()} {kind}") for r in rs]
+
+        def add_nba(r: Any, side: str, where: str, ask: Optional[int], bid: Optional[int], p: Optional[float]) -> None:
+            # Skip fresh unders in overtime or tight late Q4 foul/OT windows (matches Timing rules).
+            if side == "under" and "total" in where and (in_ot or close_late_q4):
+                return
+            # Skip dead / wide-spread books on live Kalshi markets (sim games have volume=0).
+            if not game.simulated:
+                if r.volume <= 0 or bid is None or ask is None or (ask - bid) > 12:
+                    return
+            add(r.ticker, side, r.label(side), where, ask, bid, p, r.volume)
+
         for r, where in rungs:
-            add(r.ticker, "under", r.label("under"), where, r.no_ask, r.no_bid, r.p_under, r.volume)
-            add(r.ticker, "over", r.label("over"), where, r.yes_ask, r.yes_bid, 1 - r.p_under, r.volume)
+            add_nba(r, "under", where, r.no_ask, r.no_bid, r.p_under)
+            add_nba(r, "over", where, r.yes_ask, r.yes_bid, (1 - r.p_under) if r.p_under is not None else None)
         label, context = self.context(game_id)
         return label, context, out
 

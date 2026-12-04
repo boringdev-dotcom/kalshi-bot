@@ -154,3 +154,83 @@ def test_benchmarks_payload_and_weekly_record(tmp_path):
     updated = load_benchmarks_payload(tmp_path)
     assert updated["current_version"] == "Apollo v2.1"
     assert updated["weekly_runs"][-1]["week_label"] == "W2 · Dec 10"
+
+
+def test_show_favs_nba_timing_and_liquidity_gates(tmp_path):
+    from types import SimpleNamespace
+    from courtside.agent.brain import Brain
+    from courtside.config import Config
+    from courtside.db import DB
+    from courtside.domain import Rung
+
+    def _mk_rung(ticker: str, seg: str, kind: str, strike: float, ask: int = 84, bid: int = 80, vol: float = 50.0):
+        return Rung(
+            ticker=ticker,
+            strike=strike,
+            segment=seg,
+            kind=kind,
+            no_ask=ask,
+            no_bid=bid,
+            yes_ask=100 - bid,
+            yes_bid=100 - ask,
+            p_under=0.89,
+            volume=vol,
+        )
+
+    g = _live_nba_game()
+    g.simulated = False
+    g.context["players"] = []
+    g.period = 1
+    g.clock = "7:08"
+    g.clock_seconds = 428.0
+    g.home.score, g.away.score = 8, 10
+    g.ladder = [_mk_rung("FG-U228", "game", "total", 228.5)]
+    g.spreads = [_mk_rung("FG-S5", "game", "spread", 5.5)]
+    g.quarter_markets = {
+        "q1": {
+            "total": [_mk_rung("Q1-U60", "q1", "total", 60.5, ask=84, bid=80, vol=40.0)],
+            "spread": [
+                _mk_rung("Q1-ZERO-VOL", "q1", "spread", 6.5, ask=84, bid=80, vol=0.0),
+                _mk_rung("Q1-WIDE", "q1", "spread", 7.5, ask=84, bid=65, vol=25.0),
+            ],
+        },
+        "q2": {"spread": [_mk_rung("Q2-S10", "q2", "spread", 10.5, ask=84, bid=80, vol=50.0)]},
+        "q3": {"spread": [_mk_rung("Q3-S10", "q3", "spread", 10.5, ask=83, bid=80, vol=50.0)]},
+        "q4": {"total": [_mk_rung("Q4-U58", "q4", "total", 58.5, ask=84, bid=80, vol=50.0)]},
+    }
+
+    db = DB(tmp_path / "test.db")
+    engine = SimpleNamespace(
+        db=db,
+        by_id={g.id: g},
+        games=[g],
+        positions=[],
+        trades=[],
+        account=SimpleNamespace(),
+        settings=SimpleNamespace(),
+        memory=SimpleNamespace(recall=lambda *a, **k: []),
+        positions_api=lambda: [],
+        _pattern_record=lambda: {},
+    )
+    brain = Brain(Config(db_path=str(tmp_path / "test.db"), anthropic_api_key=""), engine)
+
+    # 1. Q1 live: ONLY liquid live Q1 market passes (no Q2/Q3/Q4, no full-game, no zero-vol/wide books)
+    _, _, cands_q1 = brain._fav_candidates(g.id)
+    assert [c["ticker"] for c in cands_q1] == ["Q1-U60"]
+
+    # 2. Q3 live: live Q3 + full-game pass; Q1/Q2 (final) and Q4 (upcoming) excluded
+    g.period = 3
+    g.clock = "5:30"
+    g.clock_seconds = 330.0
+    _, _, cands_q3 = brain._fav_candidates(g.id)
+    tickers_q3 = {c["ticker"] for c in cands_q3}
+    assert tickers_q3 == {"FG-U228", "FG-S5", "Q3-S10"}
+
+    # 3. Close late Q4 (<=3:30, margin <=8): fresh unders on totals excluded, spreads still allowed
+    g.period = 4
+    g.clock = "2:45"
+    g.clock_seconds = 165.0
+    g.home.score, g.away.score = 102, 98
+    _, _, cands_q4_close = brain._fav_candidates(g.id)
+    assert not any(c["side"] == "under" and "total" in c["where"] for c in cands_q4_close)
+    assert any(c["ticker"] == "FG-S5" for c in cands_q4_close)
