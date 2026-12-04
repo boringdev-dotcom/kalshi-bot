@@ -234,3 +234,105 @@ def test_show_favs_nba_timing_and_liquidity_gates(tmp_path):
     _, _, cands_q4_close = brain._fav_candidates(g.id)
     assert not any(c["side"] == "under" and "total" in c["where"] for c in cands_q4_close)
     assert any(c["ticker"] == "FG-S5" for c in cands_q4_close)
+
+
+def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from courtside.agent.brain import Brain
+    from courtside.config import Config
+    from courtside.db import DB
+    from courtside.domain import Rung
+    from courtside.ml.predictor import NBAGamePred
+
+    def _mk_rung(ticker: str, seg: str, kind: str, strike: float, ask: int, bid: int, p_under: float, vol: float = 50.0):
+        return Rung(
+            ticker=ticker, strike=strike, segment=seg, kind=kind,
+            no_ask=ask, no_bid=bid, yes_ask=100 - bid, yes_bid=100 - ask,
+            p_under=p_under, volume=vol,
+        )
+
+    g = _live_nba_game()
+    g.simulated = False
+    g.context["players"] = []
+    g.context["ml_drivers"] = [{"text": "Slow 5-min pace (-2.1 pts)"}]
+    g.context["ml_burst_prob"] = 0.14
+    g.period = 1
+    g.clock = "6:40"
+    g.clock_seconds = 400.0
+    g.home.score, g.away.score = 10, 12
+    g.ml_pred = NBAGamePred(
+        reg_rem_mean=196.5, reg_rem_sd=11.0, p_ot=0.06, ot_mean=23.0, ot_sd=6.0,
+        burst_prob=0.14, game_margin_mean=2.0, game_margin_sd=9.5,
+        q_period=1, q_total_mean=54.2, q_total_sd=5.2, q_margin_mean=-1.8, q_margin_sd=4.8,
+        drivers=[{"text": "Slow 5-min pace (-2.1 pts)"}],
+    )
+    g.quarter_markets = {
+        "q1": {
+            "total": [
+                _mk_rung("Q1-U60", "q1", "total", 60.5, ask=84, bid=81, p_under=0.89),   # +5c edge
+                _mk_rung("Q1-U61", "q1", "total", 61.5, ask=88, bid=85, p_under=0.90),   # +2c edge (duplicate bucket)
+                _mk_rung("Q1-U65", "q1", "total", 65.5, ask=92, bid=90, p_under=0.95),   # >90% excluded
+            ],
+            "spread": [_mk_rung("Q1-S9", "q1", "spread", 9.5, ask=83, bid=80, p_under=0.87)],  # +4c edge
+        }
+    }
+
+    db = DB(tmp_path / "test.db")
+    engine = SimpleNamespace(
+        db=db, by_id={g.id: g}, games=[g], positions=[], trades=[],
+        account=lambda: {"cash": 500.0, "equity": 700.0, "pnl_today": 10.0, "wins": 5, "losses": 1, "open_positions": 0, "exposure": 0.0},
+        settings={
+            "trading_mode": "live", "data_source": "live", "agent_enabled": False,
+            "max_stake_per_trade": 25.0, "max_open_positions": 3, "max_daily_loss": 50.0, "max_total_exposure": 75.0,
+        },
+        memory=SimpleNamespace(recall=lambda *a, **k: []),
+        playbook=SimpleNamespace(list=lambda: [], describe=lambda: "q4_under"),
+        positions_api=lambda: [],
+        _pattern_record=lambda: {},
+        state=lambda: {"account": {"equity": 700.0, "cash": 500.0, "pnl_today": 10.0}, "settings": {"trading_mode": "live"}},
+    )
+
+    # 1. Pure Apollo v2 Show favs works with NO Anthropic or OpenRouter keys at all
+    brain = Brain(Config(db_path=str(tmp_path / "test.db"), anthropic_api_key="", openrouter_api_key=""), engine)
+    res = asyncio.run(brain.favs(g.id))
+    assert "Apollo v2" in res["summary"]
+    assert [p["ticker"] for p in res["picks"]] == ["Q1-U60", "Q1-S9"]
+    assert res["picks"][0]["confidence"] == 0.89
+    assert "Apollo v2" in res["picks"][0]["reason"]
+    assert "Slow 5-min pace" in res["picks"][0]["reason"]
+
+    # 2. With OPENROUTER_API_KEY, NBA Watch and NBA Analyze route through OpenRouter (GPT-5.6 Sol)
+    or_brain = Brain(
+        Config(db_path=str(tmp_path / "test.db"), anthropic_api_key="", openrouter_api_key="test-or-key"),
+        engine,
+    )
+    assert or_brain.nba_watch_available is True
+
+    called = {"watch": False, "analyze": False}
+
+    async def fake_or_json(system, user_content, schema, *, timeout=45.0):
+        called["watch"] = True
+        return {"action": "hold", "win_chance": 0.86, "concern": "low", "reason": "GPT-5.6 Sol confirms healthy hold."}
+
+    async def fake_or_stream(system, messages, *, timeout=90.0):
+        called["analyze"] = True
+        yield "Apollo v2 has Q1 heading under 60.5; "
+        yield "pace is genuinely slow."
+
+    or_brain._openrouter_json = fake_or_json
+    or_brain._openrouter_stream = fake_or_stream
+
+    verdict = asyncio.run(or_brain.review_watched(g.id, {"bet": "Q1 Under 60.5"}, "Apollo Watch check"))
+    assert called["watch"] is True
+    assert verdict is not None and verdict["action"] == "hold" and verdict["win_chance"] == 0.86
+
+    async def run_chat():
+        events = []
+        async for ev in or_brain.chat("Analyze this game", game_id=g.id, analysis=True):
+            events.append(ev)
+        return events
+
+    events = asyncio.run(run_chat())
+    assert called["analyze"] is True
+    assert any(e["type"] == "done" and "Apollo v2" in e["message"]["text"] for e in events)

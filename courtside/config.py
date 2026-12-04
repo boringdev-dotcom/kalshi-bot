@@ -25,6 +25,11 @@ class Config(BaseSettings):
     claude_model: str = "claude-opus-5-5"
     claude_fast_model: str = "claude-haiku-5-5"
 
+    # OpenRouter powers NBA Analyze game & NBA Watch second-opinion (GPT-5.6 Sol by default).
+    # Falls back automatically to Claude if unset; Soccer stays on Claude.
+    openrouter_api_key: str = ""
+    nba_llm_model: str = "openai/gpt-5.6-sol"
+
     odds_api_key: str = ""
 
     # Password for the web UI. Required when hosted; optional on your own machine.
@@ -49,6 +54,10 @@ class Config(BaseSettings):
     @property
     def has_claude(self) -> bool:
         return bool(self.anthropic_api_key.strip() or self.anthropic_auth_token.strip())
+
+    @property
+    def has_openrouter(self) -> bool:
+        return bool(self.openrouter_api_key.strip())
 
     @property
     def has_odds(self) -> bool:

@@ -20,6 +20,7 @@ import logging
 from typing import Any, AsyncIterator, Optional
 
 import anthropic
+import httpx
 
 from ..config import Config
 from ..domain import Game, now_iso
@@ -31,7 +32,32 @@ from .playbook import Q4_UNDER, STRATEGIES
 log = logging.getLogger(__name__)
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MAX_TOOL_ROUNDS = 8
+
+
+def _extract_json_obj(text: str) -> Optional[dict[str, Any]]:
+    """Extract the first valid JSON object from an LLM text response."""
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        raw = "\n".join(lines[1:-1] if len(lines) >= 2 and lines[-1].strip().startswith("```") else lines[1:]).strip()
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start != -1 and end > start:
+        try:
+            parsed = json.loads(raw[start : end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return None
 
 CHAT_SYSTEM = """You are the reasoning layer of Courtside, a personal trading desk one person built to trade NBA total-points markets on Kalshi. You are talking with that person: the owner and only user. They are an experienced bettor; talk to them like a sharp colleague on the desk, not like a support bot.
 
@@ -288,6 +314,93 @@ class Brain:
     def available(self) -> bool:
         return self.client is not None
 
+    @property
+    def nba_watch_available(self) -> bool:
+        return self.cfg.has_openrouter or self.client is not None
+
+    def _openrouter_headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.cfg.openrouter_api_key.strip()}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://kalshi-bot-1.onrender.com",
+            "X-Title": "Courtside",
+        }
+
+    async def _openrouter_json(
+        self,
+        system: str,
+        user_content: str,
+        schema: dict[str, Any],
+        *,
+        timeout: float = 45.0,
+    ) -> Optional[dict[str, Any]]:
+        """Call the configured NBA OpenRouter model (GPT-5.6 Sol) and return validated JSON."""
+        if not self.cfg.has_openrouter:
+            return None
+        schema_hint = (
+            "\n\nRespond with ONLY a single valid JSON object matching this schema (no markdown or extra text):\n"
+            + json.dumps(schema)
+        )
+        payload = {
+            "model": self.cfg.nba_llm_model,
+            "temperature": 0.1,
+            "max_tokens": 1500,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system + schema_hint},
+                {"role": "user", "content": user_content},
+            ],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(OPENROUTER_URL, headers=self._openrouter_headers(), json=payload)
+                resp.raise_for_status()
+                body = resp.json()
+            text = (body.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            out = _extract_json_obj(text)
+            if out is None or validate(schema, out) is not None:
+                log.warning("OpenRouter %s returned invalid JSON for watch review", self.cfg.nba_llm_model)
+                return None
+            return out
+        except Exception as exc:
+            log.warning("OpenRouter %s watch review failed (%s); falling back", self.cfg.nba_llm_model, type(exc).__name__)
+            return None
+
+    async def _openrouter_stream(
+        self,
+        system: str,
+        messages: list[dict[str, Any]],
+        *,
+        timeout: float = 90.0,
+    ) -> AsyncIterator[str]:
+        """Stream plain text deltas from OpenRouter for NBA Analyze game."""
+        or_msgs = [{"role": "system", "content": system}] + [
+            {"role": m["role"], "content": m["content"]} for m in messages if isinstance(m.get("content"), str)
+        ]
+        payload = {
+            "model": self.cfg.nba_llm_model,
+            "temperature": 0.3,
+            "max_tokens": 4000,
+            "stream": True,
+            "messages": or_msgs,
+        }
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream("POST", OPENROUTER_URL, headers=self._openrouter_headers(), json=payload) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                    if delta:
+                        yield delta
+
     # ---------------------------------------------------------- pre-trade review
     async def review_entry(self, game: Game, plan: dict[str, Any], playbook: str) -> Optional[dict[str, Any]]:
         """A fast yes/no on a proposed entry. None means 'no opinion' and the rules decide."""
@@ -533,38 +646,133 @@ class Brain:
     # ------------------------------------------------------------ watching
     async def review_watched(self, game_id: str, bet: dict[str, Any], why: str) -> Optional[dict[str, Any]]:
         """Sell or hold on a bet the owner asked the agent to watch. None means no answer (the rule
-        takes over until the next look)."""
-        if not self.available:
+        takes over until the next look).
+
+        Live NBA uses OpenRouter GPT-5.6 Sol when OPENROUTER_API_KEY is configured (falling back to
+        Claude if unavailable). Soccer stays on Claude.
+        """
+        is_soccer = self.soccer is not None and game_id in self.soccer.by_id
+        use_openrouter = (not is_soccer) and self.cfg.has_openrouter
+        if not use_openrouter and not self.available:
             return None
         try:
             _, context = self.context(game_id, tail=150)
-            content = (f"{context}\n\n[the bet you are watching]\n{json.dumps(bet, default=str)}\n\n"
-                       f"[why you are looking now] {why}\n\n{WATCH_ASK}")
-            resp = await asyncio.wait_for(
-                self.client.beta.messages.create(
-                    model=self.cfg.claude_model,
-                    max_tokens=4000,
-                    betas=[FALLBACK_BETA],
-                    fallbacks="default",
-                    system=[{"type": "text", "text": CHAT_SYSTEM, "cache_control": {"type": "ephemeral"}}],
-                    output_config={"effort": "medium", "format": {"type": "json_schema", "schema": WATCH_SCHEMA}},
-                    messages=[{"role": "user", "content": content}],
-                ),
-                timeout=90,
-            )
-            if resp.stop_reason != "end_turn":
-                log.warning("watch review stopped: %s", resp.stop_reason)
+        except ValueError:
+            return None
+        content = (f"{context}\n\n[the bet you are watching]\n{json.dumps(bet, default=str)}\n\n"
+                   f"[why you are looking now] {why}\n\n{WATCH_ASK}")
+        out: Optional[dict[str, Any]] = None
+        if use_openrouter:
+            out = await self._openrouter_json(CHAT_SYSTEM, content, WATCH_SCHEMA, timeout=45.0)
+        if out is None and self.available:
+            try:
+                resp = await asyncio.wait_for(
+                    self.client.beta.messages.create(
+                        model=self.cfg.claude_model,
+                        max_tokens=4000,
+                        betas=[FALLBACK_BETA],
+                        fallbacks="default",
+                        system=[{"type": "text", "text": CHAT_SYSTEM, "cache_control": {"type": "ephemeral"}}],
+                        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": WATCH_SCHEMA}},
+                        messages=[{"role": "user", "content": content}],
+                    ),
+                    timeout=90,
+                )
+                if resp.stop_reason != "end_turn":
+                    log.warning("watch review stopped: %s", resp.stop_reason)
+                    return None
+                parsed = json.loads(next(b.text for b in resp.content if b.type == "text"))
+                if validate(WATCH_SCHEMA, parsed) is None:
+                    out = parsed
+            except (asyncio.TimeoutError, anthropic.APIError, StopIteration, json.JSONDecodeError, ValueError) as exc:
+                log.warning("watch review unavailable (%s); the fixed rule covers this bet", type(exc).__name__)
                 return None
-            out = json.loads(next(b.text for b in resp.content if b.type == "text"))
-            if validate(WATCH_SCHEMA, out) is not None:
-                return None
-        except (asyncio.TimeoutError, anthropic.APIError, StopIteration, json.JSONDecodeError, ValueError) as exc:
-            log.warning("watch review unavailable (%s); the fixed rule covers this bet", type(exc).__name__)
+        if out is None:
             return None
         chance = float(out["win_chance"])
         out["win_chance"] = round(min(max(chance / 100.0 if chance > 1 else chance, 0.0), 1.0), 3)
         out["reason"] = " ".join(out["reason"].split())
         return out
+
+    def _apollo_favs(self, game: Game, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+        """Instant pure Apollo v2 Show favs for live NBA games (<5ms, zero LLM override)."""
+        pred = game.ml_pred
+        ctx = game.context or {}
+        drivers = ctx.get("ml_drivers") or []
+        top_driver = drivers[0]["text"] if drivers else ""
+        burst = ctx.get("ml_burst_prob")
+        clock_str = f"Q{game.period} {game.clock}" if 1 <= game.period <= 4 else f"OT {game.clock}"
+        base = {"game": game.label, "generated_at": now_iso(), "candidates": len(candidates), "dropped": 0}
+
+        # Filter strictly to Apollo v2's calibrated 85-90% band with >=1c profit edge.
+        qualifying = [
+            c for c in candidates
+            if FAV_MIN - 1e-9 <= c["model_p"] <= FAV_MAX + 1e-9 and c["ask"] <= c["model_p"] * 100 - 1
+        ]
+        # Keep the best strike per (where, side) bucket to avoid near-duplicates.
+        best_by_bucket: dict[tuple[str, str], dict[str, Any]] = {}
+        for c in qualifying:
+            edge = round(c["model_p"] - c["ask"] / 100.0, 4)
+            key = (c["where"], c["side"])
+            prev = best_by_bucket.get(key)
+            if prev is None or (edge, c["volume"], c["model_p"]) > (prev["_edge"], prev["volume"], prev["model_p"]):
+                best_by_bucket[key] = {**c, "_edge": edge}
+
+        ranked = sorted(best_by_bucket.values(), key=lambda x: (-x["_edge"], -x["volume"], -x["model_p"]))[:6]
+        picks = []
+        for c in ranked:
+            edge = round(c["model_p"] - c["ask"] / 100.0, 3)
+            where = c["where"]
+            side = c["side"]
+            rung = game.rung(c["ticker"])
+            strike = rung.strike if rung else None
+            bits: list[str] = []
+            if pred is not None and "total" in where:
+                proj_mean = (
+                    pred.q_total_mean
+                    if where.startswith("Q")
+                    else (game.projection.mean if game.projection else (game.total + pred.reg_rem_mean + pred.p_ot * pred.ot_mean))
+                )
+                if strike is not None:
+                    cushion = (strike - proj_mean) if side == "under" else (proj_mean - strike)
+                    bits.append(f"Apollo v2 projects {proj_mean:.1f} pts ({cushion:+.1f} cushion)")
+                else:
+                    bits.append(f"Apollo v2 projects {proj_mean:.1f} pts")
+                if side == "under" and burst is not None:
+                    bits.append(f"{burst:.0%} burst risk")
+                elif not where.startswith("Q") and side == "under":
+                    bits.append(f"{pred.p_ot:.0%} OT risk")
+            elif pred is not None and "spread" in where:
+                m_mean = pred.q_margin_mean if where.startswith("Q") else pred.game_margin_mean
+                m_sd = pred.q_margin_sd if where.startswith("Q") else pred.game_margin_sd
+                bits.append(f"Apollo v2 projects {game.home.abbr} {m_mean:+.1f} margin (±{m_sd:.1f})")
+            else:
+                bits.append(f"Apollo v2 rates this {c['model_p']:.0%}")
+            if top_driver:
+                bits.append(top_driver)
+            elif c["volume"] > 0:
+                bits.append(f"vol {c['volume']}")
+            reason = "; ".join(bits) + "."
+            picks.append({
+                "ticker": c["ticker"],
+                "side": side,
+                "label": c["label"],
+                "where": where,
+                "ask": c["ask"],
+                "confidence": round(c["model_p"], 3),
+                "model_p": c["model_p"],
+                "edge": edge,
+                "reason": reason,
+            })
+
+        score_str = f"{game.away.abbr} {game.away.score}–{game.home.score} {game.home.abbr} ({clock_str})"
+        burst_str = f" · 3-min burst risk {burst:.0%}" if burst is not None else ""
+        if picks:
+            n = len(picks)
+            summary = f"Apollo v2 · {score_str} · {n} calibrated {'pick' if n == 1 else 'picks'} in your 85–90% band{burst_str}."
+        else:
+            summary = f"Apollo v2 · {score_str} · No active liquid line is mispriced in your 85–90% band right now{burst_str}."
+        return {**base, "summary": summary, "picks": picks, "dropped": max(0, len(qualifying) - len(picks))}
 
     async def favs(self, game_id: str) -> dict[str, Any]:
         """The agent's favourite bets on one game right now: confidence 85-90%, priced below it, with a reason each.
@@ -592,6 +800,11 @@ class Brain:
         return {"result": self._favs_last.get(game_id), "picking": game_id in self._favs_running}
 
     async def _pick_favs(self, game_id: str) -> dict[str, Any]:
+        is_soccer = self.soccer is not None and game_id in self.soccer.by_id
+        game = None if is_soccer else self.engine.by_id.get(game_id)
+        if game is not None and game.state == "live" and game.ml_pred is not None:
+            _, _, candidates = self._fav_candidates(game_id)
+            return self._apollo_favs(game, candidates)
         if not self.available:
             raise ValueError("Claude is not connected. Add ANTHROPIC_API_KEY to the server.")
         label, context, candidates = self._fav_candidates(game_id)
@@ -643,15 +856,16 @@ class Brain:
         stored in the transcript). With `analysis`, the turn asks for a full read of the game.
         """
         db = self.engine.db
-        if not self.available:
-            yield {"type": "error", "message": "Claude is not connected. Add ANTHROPIC_API_KEY to .env and restart to chat with the agent."}
+        game = self.engine.by_id.get(game_id) if game_id else None
+        match = self.soccer.by_id.get(game_id) if (game_id and self.soccer is not None) else None
+        use_openrouter_analysis = (game is not None and match is None and analysis and self.cfg.has_openrouter)
+        if not self.available and not use_openrouter_analysis:
+            yield {"type": "error", "message": "No LLM connected. Add ANTHROPIC_API_KEY or OPENROUTER_API_KEY to the server."}
             return
         async with self._chat_lock:
             prior = self.history()[-16:]
             db.insert("chat", {"role": "user", "text": message, "ts": now_iso(), "tools": []})
             messages: list[dict[str, Any]] = [{"role": m["role"], "content": m["text"]} for m in prior if m["text"]]
-            game = self.engine.by_id.get(game_id) if game_id else None
-            match = self.soccer.by_id.get(game_id) if (game_id and self.soccer is not None) else None
             parts = [self._snapshot()]
             if match is not None:
                 parts.append(f"[soccer match briefing: {match.label}]\n{json.dumps(self.soccer.briefing(match), default=str)}")
@@ -672,6 +886,23 @@ class Brain:
             messages.append({"role": "user", "content": "\n\n".join(parts)})
             text_parts: list[str] = []
             used: list[dict[str, str]] = []
+
+            if use_openrouter_analysis:
+                try:
+                    async for delta in self._openrouter_stream(CHAT_SYSTEM, messages, timeout=90.0):
+                        text_parts.append(delta)
+                        yield {"type": "text", "delta": delta}
+                    text = "".join(text_parts).strip() or "(no reply)"
+                    row = {"role": "assistant", "text": text, "ts": now_iso(), "tools": used}
+                    row["id"] = db.insert("chat", row)
+                    yield {"type": "done", "message": row}
+                    return
+                except Exception as exc:
+                    log.warning("OpenRouter %s NBA analysis failed (%s); falling back to Claude", self.cfg.nba_llm_model, type(exc).__name__)
+                    if text_parts or not self.available:
+                        yield {"type": "error", "message": f"{self.cfg.nba_llm_model} could not finish analysis ({type(exc).__name__})."}
+                        return
+
             try:
                 for _ in range(MAX_TOOL_ROUNDS):
                     async with self.client.beta.messages.stream(

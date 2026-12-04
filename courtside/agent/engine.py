@@ -1303,7 +1303,7 @@ class Engine:
         `ml_watch_autosell` is enabled (or when Claude is unavailable)."""
         from ..ml.predictor import get_predictor
 
-        claude = bool(self.brain and self.brain.available)
+        claude = bool(self.brain and getattr(self.brain, "nba_watch_available", self.brain.available))
         ml_autosell = bool(self.settings.get("ml_watch_autosell"))
         predictor = get_predictor()
         now = time.monotonic()
