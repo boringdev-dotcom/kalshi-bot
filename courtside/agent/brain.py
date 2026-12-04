@@ -122,11 +122,15 @@ FAVS_SCHEMA = {
 
 WATCH_ASK = """The owner placed the bet below themselves and asked you to watch it while they are away. They cannot see the game; you are their eyes. Decide one thing: sell it now at the bid, or hold.
 
-Think in money, not feelings. Selling now gets the bid (`sell_now` says what that pays back). Holding is worth your honest chance that this side wins, times 100 cents. Sell when your honest chance is clearly below the bid, meaning what is left is better taken than gambled. Hold when it is clearly above. When it is close, lean towards holding unless the game is still moving against the bet.
+Watch is a downside shield for bets that have genuinely turned against the owner — NOT a way to panic-sell healthy favorites on a minor 3-5c wobble or fee spread.
 
-Your honest chance is your own judgement, combining Apollo v2's calibrated ML pattern read with what is happening on the floor. For live NBA games, `ml_watch_read` (when present) comes from Apollo v2's counterfactual Hold/Sell model trained on 6,899 NBA games and gives its calibrated win chance (`p_win`), bid edge vs. holding (`bid_edge_cents`), 3-minute burst danger (`burst_prob`), and top pattern drivers; use Apollo as your quantitative anchor and verify against the recent plays (runs and who answered them, foul trouble and the bonus, who is on the floor, a starter hurt or benched, garbage time, late fouling, overtime risk). In soccer: the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, a keeper making saves. Read the recent plays or commentary, not just the summary numbers.
+On live NBA games, **Apollo v2 is the Watch gatekeeper**: `ml_watch_read` (when present) comes from Apollo v2's counterfactual Hold/Sell model trained on 6,899 NBA games and gives its calibrated win chance (`p_win`), bid edge vs. holding (`bid_edge_cents`), 3-minute burst danger (`burst_prob`), whether it flagged danger (`wake_claude`), and top pattern drivers.
+- While Apollo says the bet is still healthy (`wake_claude` is false and `p_win` >= 70%), default to **hold** — do NOT sell a healthy favorite just because your subjective estimate is a few cents under the bid.
+- When Apollo DOES flag danger (`wake_claude` is true or `recommend_sell` is true), act as the second set of eyes: verify against the recent play-by-play (runs and who answered them, foul trouble and the bonus, who is on the floor, a starter hurt or benched, garbage time, late fouling, overtime risk). Confirm **sell** when the game has truly turned and the bid (`sell_now`) pays more than holding is honestly worth; **hold** if the floor context shows the alarm is temporary noise.
 
-Do not sell on noise. One basket, one quiet stretch or one price twitch is not a reason. The owner chose this bet and wants it held unless it has truly turned. Do not sell a bet you still rate well above the bid just to lock in a small profit or limit a small loss.
+In soccer: read the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, and a keeper making saves. Sell only when the match has clearly turned against the bet and selling beats holding.
+
+Do not sell on noise. One basket, one quiet stretch, a minor 3-5c bid wobble, or a small disagreement on an 80%+ favorite is not a reason to sell.
 
 concern says how soon you want to look again: high if the next few minutes could decide it, medium if it is worth keeping an eye on, low if it looks safe. reason is one or two plain sentences naming the specific things that decided it."""
 

@@ -113,11 +113,36 @@ class BetWatcher:
         self.states.pop(bet_id, None)
 
 
-def checked(verdict: dict[str, Any], bid: Optional[int]) -> dict[str, Any]:
-    """Hold a "sell" that its own numbers argue against: Claude rates the bet well above the bid."""
-    if verdict["action"] == "sell" and (bid is None or verdict["win_chance"] * 100 >= bid + CONSISTENCY_CENTS):
+HEALTHY_WIN_FLOOR = 0.70  # never sell a watched bet Claude still rates >= 70% on a minor wobble
+MINOR_WOBBLE_CENTS = 8    # within 8c of entry is a normal wobble, not a collapse
+
+
+def checked(
+    verdict: dict[str, Any],
+    bid: Optional[int],
+    *,
+    apollo_healthy: bool = False,
+    apollo_p_win: Optional[float] = None,
+    entry_price: Optional[int] = None,
+) -> dict[str, Any]:
+    """Enforce hard Watch guardrails on a Claude sell verdict.
+
+    1. Consistency: never sell when Claude's own win estimate beats the bid by 10c+.
+    2. Apollo gate (NBA): never sell while Apollo v2 still rates the bet healthy (no Watch alert).
+    3. Healthy-favorite floor: never sell a bet still rated >= 70% on a minor wobble near entry.
+    """
+    if verdict["action"] != "sell":
+        return verdict
+    if bid is None or verdict["win_chance"] * 100 >= bid + CONSISTENCY_CENTS:
         worth = f"{verdict['win_chance']:.0%}"
         return {**verdict, "action": "hold", "concern": "high",
                 "reason": f"{verdict['reason']} (Held anyway: it rates the bet at {worth}, worth more than the "
                           f"{'missing' if bid is None else f'{bid}c'} bid.)"}
+    if apollo_healthy:
+        ap = f" at {apollo_p_win:.0%}" if apollo_p_win is not None else ""
+        return {**verdict, "action": "hold", "concern": "medium",
+                "reason": f"{verdict['reason']} (Held by Apollo v2: Apollo still rates this bet healthy{ap} with no danger alert.)"}
+    if entry_price is not None and verdict["win_chance"] >= HEALTHY_WIN_FLOOR and bid >= entry_price - MINOR_WOBBLE_CENTS:
+        return {**verdict, "action": "hold", "concern": "medium",
+                "reason": f"{verdict['reason']} (Held anyway: {verdict['win_chance']:.0%} win chance at {bid}c vs {entry_price}c entry is a normal wobble, not a collapse.)"}
     return verdict

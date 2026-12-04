@@ -170,6 +170,22 @@ def test_a_sell_its_own_numbers_argue_against_is_held():
     assert held["action"] == "hold" and held["concern"] == "high" and "55%" in held["reason"]
 
 
+def test_apollo_gate_and_healthy_favorite_floor_block_premature_sells():
+    # While Apollo says the bet is healthy, Claude cannot sell it
+    blocked = checked(verdict("sell", 0.65), bid=87, apollo_healthy=True, apollo_p_win=0.84, entry_price=90)
+    assert blocked["action"] == "hold"
+    assert "Apollo v2" in blocked["reason"]
+
+    # Even without Apollo, a healthy >=70% favorite on a tiny 3c wobble (90c -> 87c) is held
+    wobble = checked(verdict("sell", 0.80), bid=87, apollo_healthy=False, entry_price=90)
+    assert wobble["action"] == "hold"
+    assert "normal wobble" in wobble["reason"]
+
+    # Once Apollo flags danger (apollo_healthy=False) and win chance genuinely drops, sell goes through
+    real_exit = checked(verdict("sell", 0.45), bid=62, apollo_healthy=False, entry_price=90)
+    assert real_exit["action"] == "sell"
+
+
 def test_claude_holds_through_an_alarm_and_sells_when_it_judges_the_bet_gone():
     engine, game = nba_setup()
     engine.brain = FakeBrain(

@@ -1446,7 +1446,22 @@ class Engine:
             return  # sold or settled while Claude was thinking
         bid = rung.bid(row["side"])
         if verdict is not None:
-            verdict = checked(verdict, bid)
+            p_now = position_p_win(row["side"], rung)
+            sig = watch_signal(entry_price=row["entry_price"], p_entry=row["p_win_entry"], p_now=p_now, bid=bid)
+            ml_read = self.watcher.ml_note(bet_id)
+            apollo_healthy = bool(
+                ml_read is not None
+                and not ml_read.get("wake_claude")
+                and not ml_read.get("recommend_sell")
+                and sig is None
+            )
+            verdict = checked(
+                verdict,
+                bid,
+                apollo_healthy=apollo_healthy,
+                apollo_p_win=ml_read["p_win"] if ml_read else None,
+                entry_price=row["entry_price"],
+            )
         self.watcher.record(bet_id, verdict, now_iso())
         self.hub.emit("positions", self.positions_api())
         if verdict is None or not row["watch"]:
