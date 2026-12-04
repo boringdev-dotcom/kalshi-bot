@@ -398,7 +398,9 @@ class Engine:
         value = sum(r["contracts"] * self._mark(r)[0] / 100.0 for r in open_rows)
         if book == "live":
             cash = self._live_balance["cash"]
-            equity = cash + (self._live_balance["portfolio_value"] or value)
+            # Kalshi's portfolio_value == 0.0 is a real zero once settled; never fall back to stale local `value`.
+            pv = self._live_balance["portfolio_value"] if self._live_balance_ok else value
+            equity = cash + pv
         else:
             cash = self.cfg.paper_starting_cash + closed["pnl"] - exposure
             equity = cash + value

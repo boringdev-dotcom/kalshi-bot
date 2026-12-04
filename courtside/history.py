@@ -41,6 +41,48 @@ def _align(points: list[tuple[datetime, float]], flows: list[tuple[datetime, flo
     return out
 
 
+SPIKE_MAX_DURATION = timedelta(minutes=10)
+
+
+def _drop_transient_spikes(points: list[tuple[datetime, float]]) -> list[tuple[datetime, float]]:
+    """Drop 1-2 point transient settlement double-count spikes that jump away and snap right back."""
+    if len(points) < 3:
+        return points
+    out: list[tuple[datetime, float]] = [points[0]]
+    i = 1
+    n = len(points)
+    while i < n - 1:
+        prev_t, prev_v = out[-1]
+        # Check a 1-point or 2-point spike where the next point snaps back to prev_v
+        dropped = False
+        for width in (1, 2):
+            j = i + width
+            if j >= n:
+                continue
+            next_t, next_v = points[j]
+            if next_t - prev_t > SPIKE_MAX_DURATION:
+                continue
+            base = 0.5 * (prev_v + next_v)
+            thresh = max(15.0, abs(base) * 0.04)
+            seg = points[i:j]
+            deltas = [v - base for _, v in seg]
+            # All points in the transient segment jump in the same direction by >= thresh,
+            # while prev and next agree closely (meaning equity snapped right back).
+            if (
+                all(abs(d) >= thresh for d in deltas)
+                and (all(d > 0 for d in deltas) or all(d < 0 for d in deltas))
+                and abs(next_v - prev_v) <= 0.35 * min(abs(d) for d in deltas)
+            ):
+                i = j
+                dropped = True
+                break
+        if not dropped:
+            out.append(points[i])
+            i += 1
+    out.append(points[-1])
+    return out
+
+
 def adjusted_history(
     rows: list[dict[str, Any]],
     flows: list[dict[str, Any]],
@@ -63,6 +105,7 @@ def adjusted_history(
     adjusted = []
     for when, value in pts:
         adjusted.append((when, value + sum(a for w, a in moved if w > when)))
+    adjusted = _drop_transient_spikes(adjusted)
     if len(adjusted) > max_points:
         # Keep the last point of each time slice, and always the first and the last.
         span = (adjusted[-1][0] - adjusted[0][0]) / (max_points - 1)

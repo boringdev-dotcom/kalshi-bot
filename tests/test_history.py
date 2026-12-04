@@ -66,3 +66,41 @@ def test_live_snapshots_wait_for_kalshis_balance():
     assert engine.book == "live"
     engine._snapshot_equity()
     assert engine.db.query("SELECT * FROM equity") == []  # no fake $0 point before the balance is read
+
+
+def test_transient_settlement_double_count_spike_is_scrubbed():
+    # Brief 1-point +$100 settlement double-count spike that snaps right back in 2 minutes is dropped.
+    rows = [
+        {"ts": at(0), "equity": 690.0},
+        {"ts": at(10), "equity": 695.0},
+        {"ts": at(11), "equity": 795.0},  # fake double-count spike
+        {"ts": at(12), "equity": 696.0},
+        {"ts": at(20), "equity": 680.0},
+    ]
+    h = adjusted_history(rows, [], {"ts": at(25), "equity": 679.69})
+    assert [p["value"] for p in h["points"]] == [690.0, 695.0, 696.0, 680.0, 679.69]
+
+    # A real sustained win that stays up is NOT dropped.
+    real_win = [
+        {"ts": at(0), "equity": 690.0},
+        {"ts": at(10), "equity": 790.0},
+        {"ts": at(20), "equity": 792.0},
+    ]
+    h2 = adjusted_history(real_win, [], {"ts": at(25), "equity": 792.0})
+    assert [p["value"] for p in h2["points"]] == [690.0, 790.0, 792.0, 792.0]
+
+
+def test_live_equity_does_not_double_count_when_kalshi_portfolio_value_is_zero():
+    engine = make_engine()
+    engine.settings["trading_mode"], engine.settings["data_source"] = "live", "live"
+    engine._live_balance = {"cash": 700.0, "portfolio_value": 0.0}
+    engine._live_balance_ok = True
+    # Simulate a still-open local row whose payout Kalshi already credited into cash
+    engine.db.insert("positions", {
+        "status": "open", "game_id": "g1", "game_label": "A @ B", "ticker": "T1",
+        "strike": 220.5, "side": "under", "contracts": 100, "entry_price": 85,
+        "cost": 85.0, "opened_at": at(0), "opened_by": "user", "mode": "live", "simulated": 0,
+    })
+    acct = engine.account()
+    assert acct["cash"] == 700.0
+    assert acct["equity"] == 700.0  # must NOT double-count local position value on top of settled cash!
