@@ -348,11 +348,21 @@ export default function Timing() {
       title="Best time to buy"
       subtitle="Live buy windows for tonight's slate, powered by Apollo v2 — updating projections and chances every 2 seconds on every live game, even before you bet."
       right={
-        openNow > 0 ? (
-          <Badge tone="mint">
-            {openNow} {openNow === 1 ? 'game' : 'games'} in window now
-          </Badge>
-        ) : undefined
+        <div className="flex flex-wrap items-center gap-2">
+          {openNow > 0 && (
+            <Badge tone="mint">
+              {openNow} {openNow === 1 ? 'game' : 'games'} in window now
+            </Badge>
+          )}
+          <Link
+            to="/agent?tab=benchmarks"
+            className="inline-flex items-center gap-1.5 rounded-full border border-hair2 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-mint/40 hover:text-white"
+          >
+            <Sparkles size={12} className="text-mint" />
+            Apollo v2 benchmarks
+            <ChevronRight size={12} className="text-dim" />
+          </Link>
+        </div>
       }
     >
       {/* Live slate radar */}

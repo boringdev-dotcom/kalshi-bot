@@ -8,12 +8,13 @@ import AgentChat from '../components/AgentChat'
 import { agentTone } from '../components/Layout'
 import { Button, Card, Segmented, Tabs } from '../components/ui'
 import { useStore } from '../store'
+import BenchmarksTab from './brain/BenchmarksTab'
 import LearningTab from './brain/LearningTab'
 import MemoryTab from './brain/MemoryTab'
 import Rules from './brain/Playbook'
 
-type Tab = 'activity' | 'rules' | 'memory' | 'learning'
-const TABS: Tab[] = ['activity', 'rules', 'memory', 'learning']
+type Tab = 'activity' | 'rules' | 'memory' | 'learning' | 'benchmarks'
+const TABS: Tab[] = ['activity', 'rules', 'memory', 'learning', 'benchmarks']
 
 /** `?tab=` value → tab, accepting the names the old Brain page used. */
 function readTab(raw: string | null): Tab {
@@ -98,6 +99,7 @@ export default function Agent() {
           { value: 'rules', label: 'Rules' },
           { value: 'memory', label: 'Memory' },
           { value: 'learning', label: 'Learning' },
+          { value: 'benchmarks', label: 'Benchmarks' },
         ]}
       />
 
@@ -133,6 +135,7 @@ export default function Agent() {
       {tab === 'rules' && <Rules />}
       {tab === 'memory' && <MemoryTab />}
       {tab === 'learning' && <LearningTab />}
+      {tab === 'benchmarks' && <BenchmarksTab />}
     </div>
   )
 }

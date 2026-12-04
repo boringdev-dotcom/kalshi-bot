@@ -596,3 +596,111 @@ export interface WatchNote {
   win_chance: number
   at: string
 }
+
+export interface WeeklyBenchmarkRun {
+  id: string
+  version: string
+  week_label: string
+  date: string
+  notes: string
+  is_baseline?: boolean
+  test_games: number | null
+  test_snapshots: number | null
+  all_q_rmse: number | null
+  q4_rmse: number | null
+  all_q_logloss: number | null
+  q4_logloss: number | null
+  ot_q4_logloss: number | null
+  ultra_conf_win_rate: number | null
+  trap_win_rate: number | null
+  watch_sell_precision: number | null
+  watch_loser_save_rate: number | null
+  watch_pnl_gain_cents: number | null
+  head_to_head: {
+    games: number
+    mae: number | null
+    rmse: number | null
+    logloss: number | null
+    brier: number | null
+    win_rate: number | null
+    edge_bets: number | null
+    edge_pnl_cents: number | null
+    avg_ms: number | null
+  } | null
+}
+
+export interface FrontierModelResult {
+  id: string
+  name: string
+  raw_name: string
+  provider: string
+  kind: 'apollo' | 'llm' | 'baseline'
+  valid: string
+  total_mae: number | null
+  total_rmse: number | null
+  strike_logloss: number | null
+  strike_brier: number | null
+  ot_logloss: number | null
+  mean_pred_p_under: number | null
+  actual_under_rate: number | null
+  cal_bias: number | null
+  edge_bets: number
+  edge_win_rate: number | null
+  edge_pnl_cents: number
+  avg_ms: number
+  tokens_in: number
+  tokens_out: number
+}
+
+export interface BenchmarksPayload {
+  current_version: string
+  updated_at: string
+  weekly_runs: WeeklyBenchmarkRun[]
+  frontier_models: FrontierModelResult[]
+  eval_report: {
+    test_games?: number
+    test_snapshots?: number
+    totals?: {
+      all_quarters?: {
+        baseline_rmse: number
+        ensemble_rmse: number
+        baseline_logloss: number
+        ensemble_logloss: number
+      }
+      q4_only?: {
+        baseline_rmse: number
+        ensemble_rmse: number
+        baseline_logloss: number
+        ensemble_logloss: number
+      }
+      overtime?: {
+        baseline_logloss: number
+        ensemble_logloss: number
+        q4_baseline_logloss: number
+        q4_ensemble_logloss: number
+      }
+    }
+    show_favs_trap_filter?: {
+      baseline_85_90_all?: { n: number; actual_win_rate: number }
+      ensemble_strong_edge_plus3pct?: { n: number; actual_win_rate: number }
+      ensemble_ultra_conf_93plus?: { n: number; actual_win_rate: number }
+      ensemble_flagged_traps_minus3pct?: { n: number; actual_win_rate: number }
+    }
+    other_markets?: {
+      quarter_totals?: { baseline_rmse: number; ensemble_rmse: number; baseline_logloss: number; ensemble_logloss: number }
+      quarter_spreads?: { baseline_rmse: number; ensemble_rmse: number; baseline_logloss: number; ensemble_logloss: number }
+      game_spreads?: { baseline_rmse: number; ensemble_rmse: number; baseline_logloss: number; ensemble_logloss: number }
+    }
+  }
+  watch_test: {
+    bets?: number
+    base_win_rate?: number
+    exits?: number
+    saved?: number
+    shaken_out?: number
+    sell_precision?: number
+    loser_save_rate?: number
+    handled_accuracy?: number
+    pnl_gain_cents?: number
+  }
+}

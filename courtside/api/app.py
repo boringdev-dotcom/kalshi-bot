@@ -27,6 +27,7 @@ from ..db import DB
 from ..domain import SEGMENTS, rung_dict
 from ..events import Hub
 from ..kalshi.client import KalshiError
+from ..ml.record_benchmark import load_benchmarks_payload
 from ..soccer.desk import SoccerDesk, SoccerTradeError
 
 log = logging.getLogger(__name__)
@@ -364,6 +365,10 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
     @app.get("/api/learning")
     async def get_learning() -> dict[str, Any]:
         return engine.learning_state()
+
+    @app.get("/api/benchmarks")
+    async def get_benchmarks() -> dict[str, Any]:
+        return load_benchmarks_payload()
 
     @app.post("/api/sim/train")
     async def sim_train(body: TrainBody) -> dict[str, Any]:

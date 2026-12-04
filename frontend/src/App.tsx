@@ -28,6 +28,7 @@ export default function App() {
           <Route path="soccer/:id" element={<SoccerMatch />} />
           <Route path="portfolio" element={<Portfolio />} />
           <Route path="agent" element={<Agent />} />
+          <Route path="benchmarks" element={<Navigate to="/agent?tab=benchmarks" replace />} />
           <Route path="brain" element={<BrainRedirect />} />
           <Route path="settings" element={<Settings />} />
           <Route path="*" element={<Navigate to="/" replace />} />

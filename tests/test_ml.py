@@ -124,3 +124,33 @@ def test_refresh_game_populates_ml_predictions_and_drivers():
     refresh_game(g_empty)
     assert g_empty.ml_pred is None
     assert g_empty.projection is not None
+
+
+def test_benchmarks_payload_and_weekly_record(tmp_path):
+    import shutil
+    from courtside.ml.predictor import ARTIFACTS_DIR
+    from courtside.ml.record_benchmark import load_benchmarks_payload, record_snapshot
+
+    payload = load_benchmarks_payload()
+    assert payload["current_version"] == "Apollo v2"
+    assert len(payload["weekly_runs"]) >= 3
+    assert any(m["kind"] == "apollo" and m["name"] == "Apollo v2" for m in payload["frontier_models"])
+    assert len(payload["frontier_models"]) >= 7
+
+    # Verify weekly recorder appends cleanly without touching real artifacts
+    for fname in ("benchmark_history.json", "eval_report.json", "watch_meta.json", "llm_benchmark.json"):
+        src = ARTIFACTS_DIR / fname
+        if src.exists():
+            shutil.copy2(src, tmp_path / fname)
+
+    snap = record_snapshot(
+        version="Apollo v2.1",
+        week_label="W2 · Dec 10",
+        notes="Test weekly checkpoint",
+        run_date="2026-12-10",
+        artifacts_dir=tmp_path,
+    )
+    assert snap["version"] == "Apollo v2.1"
+    updated = load_benchmarks_payload(tmp_path)
+    assert updated["current_version"] == "Apollo v2.1"
+    assert updated["weekly_runs"][-1]["week_label"] == "W2 · Dec 10"

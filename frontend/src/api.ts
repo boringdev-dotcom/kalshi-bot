@@ -1,5 +1,6 @@
 import type {
   AppState,
+  BenchmarksPayload,
   ChatEvent,
   ChatMessage,
   Decision,
@@ -140,6 +141,7 @@ export const api = {
 
   chatHistory: () => req<ChatMessage[]>('/chat/history'),
   clearChat: () => req<{ ok: true }>('/chat/history', json('DELETE')),
+  benchmarks: () => req<BenchmarksPayload>('/benchmarks'),
 }
 
 /** POST /api/chat and feed each server-sent `ChatEvent` to `onEvent`. */
