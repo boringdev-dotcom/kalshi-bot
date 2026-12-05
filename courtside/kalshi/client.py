@@ -43,7 +43,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 API_PREFIX = "/trade-api/v2"
 PUBLIC_HOST = "https://api.elections.kalshi.com"
-READS_PER_SECOND = 8.0  # Kalshi turns away bursts of reads past about a dozen at once
+READS_PER_SECOND = 4.0  # stay safely under Kalshi's sustained GET /events rate limit on shared cloud IPs
 NBA_TOTAL_SERIES = "KXNBATOTAL"
 NBA_SPREAD_SERIES = "KXNBASPREAD"  # full-game spreads; quarters have their own series below
 CENTICENTS_PER_DOLLAR = 10_000  # shard transfers are sized in hundredths of a cent
@@ -176,16 +176,19 @@ class KalshiClient:
         host: Optional[str] = None,
     ) -> dict[str, Any]:
         full = API_PREFIX + path
-        for attempt in range(2):
+        for attempt in range(3):
             if method == "GET":
                 await self._pace()
             headers = self._headers(method, full) if signed else {}
             resp = await self._http.request(
                 method, (host or self.host) + full, params=params, json=body, headers=headers
             )
-            if resp.status_code != 429 or method != "GET" or attempt:
+            if resp.status_code != 429 or method != "GET" or attempt == 2:
                 break
-            await asyncio.sleep(1.0)  # turned away for going too fast: wait, then once more
+            backoff = 1.5 * (attempt + 1)
+            async with self._read_lock:
+                self._next_read = max(self._next_read, time.monotonic() + backoff)
+            await asyncio.sleep(backoff)  # turned away for going too fast: push all readers back together
         if resp.status_code == 403 and "attestation" in resp.text.lower():
             raise LocationError()
         if resp.status_code >= 400:

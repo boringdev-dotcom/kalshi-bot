@@ -122,7 +122,7 @@ class LiveFeed:
             self._next["nba_cdn"] = now + (1.5 if any_live else 20.0)
             await self._refresh_nba_cdn(now)
         if now >= self._next["kalshi"]:
-            self._next["kalshi"] = now + (3.0 if any_live else 30.0)
+            self._next["kalshi"] = now + (3.5 if any_live else 30.0)
             await self._guard("kalshi", self._refresh_ladders)
         await self._refresh_quarter_markets(now, any_live)
         await self._refresh_patterns(now)
@@ -418,7 +418,8 @@ class LiveFeed:
             if (q, kind) not in self._next_quarter:
                 initial_due.append((q, kind))
             elif now >= self._next_quarter[(q, kind)]:
-                if q in hot:
+                # Keep full-game spread and active quarter totals hot; quarter spreads tick calmer.
+                if q in hot and (q == 0 or kind == "total"):
                     hot_due.append((q, kind))
                 else:
                     cold_due.append((q, kind))
@@ -435,11 +436,15 @@ class LiveFeed:
         for idx, (q, kind) in enumerate(batch):
             if idx > 0:
                 await asyncio.sleep(gap_s)
-            is_hot = q in hot
+            is_hot = q in hot and (q == 0 or kind == "total")
+            is_warm_qspread = q in hot and q > 0 and kind == "spread"
             # Stagger cold timers slightly so they never expire together in one burst.
             stagger = (q * 2 + (1 if kind == "spread" else 0)) * 7.0
             self._next_quarter[(q, kind)] = now + (
-                5.0 if (is_hot and any_live) else (120.0 + stagger) if any_live else (240.0 + stagger)
+                5.0 if (is_hot and any_live)
+                else 25.0 if (is_warm_qspread and any_live)
+                else (120.0 + stagger) if any_live
+                else (240.0 + stagger)
             )
             segment = "game" if q == 0 else f"q{q}"
             series = NBA_SPREAD_SERIES if q == 0 else quarter_series(q, kind)

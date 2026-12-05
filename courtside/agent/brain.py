@@ -116,6 +116,8 @@ Keep it tight: short paragraphs or a few bullets, real numbers, no boilerplate c
 
 FAV_MIN, FAV_MAX = 0.85, 0.90  # the owner's band: likely enough to trust, not so sure the price leaves no profit
 APOLLO_FAV_MIN_ASK = 76        # market must also agree it's a heavy favorite (blocks 65c feed-lag traps)
+APOLLO_FAV_MAX_ASK = 90        # never pay >90c (leaves at least 10c gross upside)
+APOLLO_FAV_MAX_P = 0.96        # allow 91-96% ultra-confident Apollo gems when Kalshi still prices them <=90c
 APOLLO_FAV_MIN_EDGE_CENTS = 2.0  # require >= +2c edge so Kalshi fees don't eat the whole margin
 APOLLO_FAV_MAX_EDGE_CENTS = 12.0  # >12c gap vs live Kalshi is usually feed lag or missing news, not free edge
 LIVE_FAV_MIN_VOLUME = 100.0    # require real market depth so Watch can actually exit if a game turns
@@ -724,12 +726,14 @@ class Brain:
                 "picks": [],
             }
 
-        # Filter strictly to Apollo v2's calibrated 85-90% band, with market agreement (ask >= 76c)
+        # Filter strictly to Apollo v2's calibrated 85-96% band with ask in 76-90c (good payout)
         # and a believable edge (+2c to +12c; larger gaps usually mean ESPN feed lag or missing news).
         qualifying = []
         skipped_gap = 0
         for c in candidates:
-            if not (FAV_MIN - 1e-9 <= c["model_p"] <= FAV_MAX + 1e-9):
+            if not (FAV_MIN - 1e-9 <= c["model_p"] <= APOLLO_FAV_MAX_P + 1e-9):
+                continue
+            if c["ask"] > APOLLO_FAV_MAX_ASK:
                 continue
             edge_c = c["model_p"] * 100.0 - c["ask"]
             if edge_c < APOLLO_FAV_MIN_EDGE_CENTS - 1e-9:
@@ -798,14 +802,14 @@ class Brain:
         burst_str = f" · 3-min burst risk {burst:.0%}" if burst is not None else ""
         if picks:
             n = len(picks)
-            summary = f"Apollo v2 · {score_str} · {n} calibrated {'pick' if n == 1 else 'picks'} in your 85–90% band{burst_str}."
+            summary = f"Apollo v2 · {score_str} · {n} calibrated {'pick' if n == 1 else 'picks'} (ask ≤{APOLLO_FAV_MAX_ASK}c){burst_str}."
         elif skipped_gap:
             summary = (
                 f"Apollo v2 · {score_str} · Skipped {skipped_gap} wide-gap "
                 f"{'line' if skipped_gap == 1 else 'lines'} (ask <{APOLLO_FAV_MIN_ASK}c or >{int(APOLLO_FAV_MAX_EDGE_CENTS)}c off market — likely feed lag){burst_str}."
             )
         else:
-            summary = f"Apollo v2 · {score_str} · No active liquid line is mispriced in your 85–90% band right now{burst_str}."
+            summary = f"Apollo v2 · {score_str} · No active liquid line is mispriced (ask ≤{APOLLO_FAV_MAX_ASK}c) right now{burst_str}."
         return {**base, "summary": summary, "picks": picks, "dropped": max(0, len(qualifying) - len(picks)) + skipped_gap}
 
     def _log_favs(self, game_id: str, result: dict[str, Any], *, source: str) -> None:

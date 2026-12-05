@@ -277,8 +277,8 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
         "q1": {
             "total": [
                 _mk_rung("Q1-U60", "q1", "total", 60.5, ask=84, bid=81, p_under=0.89),   # +5c edge (valid!)
-                _mk_rung("Q1-U61", "q1", "total", 61.5, ask=88, bid=85, p_under=0.90),   # +2c edge (duplicate bucket)
-                _mk_rung("Q1-U65", "q1", "total", 65.5, ask=92, bid=90, p_under=0.95),   # >90% excluded
+                _mk_rung("Q1-U61", "q1", "total", 61.5, ask=88, bid=85, p_under=0.94),   # 94% @ 88c (+6c edge -> best gem!)
+                _mk_rung("Q1-U65", "q1", "total", 65.5, ask=92, bid=90, p_under=0.95),   # ask 92c > 90c -> excluded!
                 _mk_rung("Q1-U58-LAG", "q1", "total", 58.5, ask=65, bid=62, p_under=0.88),  # 65c / +23c gap -> blocked!
                 _mk_rung("Q1-U59-THIN", "q1", "total", 59.5, ask=88, bid=85, p_under=0.89),  # +1c edge -> blocked!
             ],
@@ -302,19 +302,20 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
     )
 
     # 1. Pure Apollo v2 Show favs works with NO Anthropic or OpenRouter keys at all
-    # (quarter spread Q1-S9 and 65c lag trap Q1-U58-LAG are both excluded!)
+    # (94% @ 88c wins the bucket with +6c edge; ask 92c, 65c lag trap, and quarter spread are all excluded!)
     brain = Brain(Config(db_path=str(tmp_path / "test.db"), anthropic_api_key="", openrouter_api_key=""), engine)
     res = asyncio.run(brain.favs(g.id))
     assert "Apollo v2" in res["summary"]
-    assert [p["ticker"] for p in res["picks"]] == ["Q1-U60"]
-    assert res["picks"][0]["confidence"] == 0.89
+    assert [p["ticker"] for p in res["picks"]] == ["Q1-U61"]
+    assert res["picks"][0]["confidence"] == 0.94
+    assert res["picks"][0]["ask"] == 88
     assert "Apollo v2" in res["picks"][0]["reason"]
     assert "Slow 5-min pace" in res["picks"][0]["reason"]
 
-    # Verify pick was persisted to favs_log (and 65c lag trap / quarter spread were NOT logged)
+    # Verify pick was persisted to favs_log (and 92c ask / 65c lag trap / quarter spread were NOT logged)
     logged = brain.favs_log()
     assert logged["summary"]["total"] == 1
-    assert {it["ticker"] for it in logged["items"]} == {"Q1-U60"}
+    assert {it["ticker"] for it in logged["items"]} == {"Q1-U61"}
     assert all(it["period"] == 1 and it["clock"] == "6:40" and it["source"] == "apollo_v2" for it in logged["items"])
 
     # 2. With OPENROUTER_API_KEY, NBA Watch and NBA Analyze route through OpenRouter (GPT-5.6 Sol)
