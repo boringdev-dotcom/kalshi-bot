@@ -114,11 +114,12 @@ SOCCER_ANALYSIS_ASK = """The owner pressed "Agent analysis" on this soccer match
 
 Keep it tight: short paragraphs or a few bullets, real numbers, no boilerplate caveats. End with one question back to them if their read would sharpen yours. Do not place or close any orders unless they ask."""
 
-FAV_MIN, FAV_MAX = 0.85, 0.90  # the owner's band: likely enough to trust, not so sure the price leaves no profit
-APOLLO_FAV_MIN_ASK = 76        # market must also agree it's a heavy favorite (blocks 65c feed-lag traps)
-APOLLO_FAV_MAX_ASK = 90        # never pay >90c (leaves at least 10c gross upside)
+FAV_MIN, FAV_MAX = 0.85, 0.90  # soccer band: likely enough to trust, not so sure the price leaves no profit
+APOLLO_FAV_MIN_P = 0.80        # NBA Apollo v2 floor: widens real positive-EV spots (e.g. 83% @ 78c = +5c edge)
 APOLLO_FAV_MAX_P = 0.96        # allow 91-96% ultra-confident Apollo gems when Kalshi still prices them <=90c
-APOLLO_FAV_MIN_EDGE_CENTS = 2.0  # require >= +2c edge so Kalshi fees don't eat the whole margin
+APOLLO_FAV_MIN_ASK = 72        # market must also agree it's a solid favorite (blocks 65c feed-lag traps)
+APOLLO_FAV_MAX_ASK = 90        # never pay >90c (leaves at least 10c gross upside)
+APOLLO_FAV_MIN_EDGE_CENTS = 1.0  # strictly positive edge (>= +1c, clears Kalshi taker fees; never negative EV)
 APOLLO_FAV_MAX_EDGE_CENTS = 12.0  # >12c gap vs live Kalshi is usually feed lag or missing news, not free edge
 LIVE_FAV_MIN_VOLUME = 100.0    # require real market depth so Watch can actually exit if a game turns
 LIVE_FAV_MAX_SPREAD_CENTS = 6  # tight bid-ask spread (<=6c) avoids thin traps and heavy exit slippage
@@ -726,12 +727,12 @@ class Brain:
                 "picks": [],
             }
 
-        # Filter strictly to Apollo v2's calibrated 85-96% band with ask in 76-90c (good payout)
-        # and a believable edge (+2c to +12c; larger gaps usually mean ESPN feed lag or missing news).
+        # Filter strictly to Apollo v2's calibrated 80-96% band with ask in 72-90c (good payout)
+        # and a strictly positive, believable edge (+1c to +12c; larger gaps usually mean feed lag).
         qualifying = []
         skipped_gap = 0
         for c in candidates:
-            if not (FAV_MIN - 1e-9 <= c["model_p"] <= APOLLO_FAV_MAX_P + 1e-9):
+            if not (APOLLO_FAV_MIN_P - 1e-9 <= c["model_p"] <= APOLLO_FAV_MAX_P + 1e-9):
                 continue
             if c["ask"] > APOLLO_FAV_MAX_ASK:
                 continue

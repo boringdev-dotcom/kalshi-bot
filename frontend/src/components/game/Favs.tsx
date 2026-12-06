@@ -36,7 +36,7 @@ export default function FavsView({
     <div className={busy ? 'opacity-50 transition-opacity' : 'transition-opacity'}>
       {result.summary && <p className="text-[13px] leading-relaxed text-slate-300">{result.summary}</p>}
       {result.picks.length === 0 ? (
-        <p className="mt-3 rounded-xl bg-ink-800 px-4 py-3 text-[13px] text-mute">Nothing fits 85–90% at a price that still pays right now.</p>
+        <p className="mt-3 rounded-xl bg-ink-800 px-4 py-3 text-[13px] text-mute">No liquid favorite with a positive edge right now.</p>
       ) : (
         <ul className="mt-3 divide-y divide-white/[0.06] overflow-hidden rounded-xl bg-ink-800">
           {result.picks.map((p) => (

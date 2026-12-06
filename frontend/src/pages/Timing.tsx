@@ -197,7 +197,7 @@ function classifyTiming(game: Game): TimingRead {
   }
 }
 
-/** Find the strongest full-game total opportunity in the 78–92¢ band right now. */
+/** Find the strongest full-game total opportunity in the 72–90¢ positive-edge band right now. */
 function bestLadderLook(game: Game): { label: string; ask: number; prob: number; edge: number } | null {
   let best: { label: string; ask: number; prob: number; edge: number } | null = null
   for (const r of game.ladder) {
@@ -206,9 +206,9 @@ function bestLadderLook(game: Game): { label: string; ask: number; prob: number;
       [r.yes_label, r.yes_ask, 1 - r.p_under],
     ]
     for (const [label, ask, prob] of pairs) {
-      if (ask == null || ask < 78 || ask > 92) continue
+      if (ask == null || ask < 72 || ask > 90 || prob < 0.80 || prob > 0.96) continue
       const edge = prob - ask / 100
-      if (edge >= 0.02 && (!best || edge > best.edge)) {
+      if (edge >= 0.01 && edge <= 0.12 && (!best || edge > best.edge)) {
         best = { label, ask, prob, edge }
       }
     }
@@ -340,7 +340,7 @@ const WINDOWS = [
   {
     market: 'Quarter totals (Q1, Q3, Q4)',
     window: '7:30 – 4:00 left in the quarter',
-    why: 'Enough live possessions for rolling 5-minute tempo, 3-point shooting regression, bench subs, and bonus fouls — while Kalshi still has liquid 76–90¢ strikes and room for Watch to exit if needed.',
+    why: 'Enough live possessions for rolling 5-minute tempo, 3-point shooting regression, bench subs, and bonus fouls — while Kalshi still has liquid 72–90¢ strikes and room for Watch to exit if needed.',
   },
   {
     market: 'Q2 totals (after starter return)',
@@ -472,10 +472,10 @@ export default function Timing() {
             <div className="p-4 sm:p-5">
               <div className="flex items-center gap-2 text-sm font-medium text-white">
                 <Sparkles size={14} className="text-mint" />
-                1. Look for a 2–3¢+ gap over the price
+                1. Look for a +1¢+ edge (80–96% chance)
               </div>
               <p className="mt-1 text-[13px] leading-relaxed text-mute">
-                Favor picks where Apollo's chance beats Kalshi's ask by at least 2–3 points (e.g. ask 86¢, Apollo says 89–92%).
+                Show favs only surfaces positive-EV favorites priced 72–90¢ where Apollo beats the ask by at least +1¢ (e.g. 83% at 78¢ or 91% at 88¢).
               </p>
             </div>
             <div className="p-4 sm:p-5">

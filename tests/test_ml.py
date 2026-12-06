@@ -280,11 +280,15 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
                 _mk_rung("Q1-U61", "q1", "total", 61.5, ask=88, bid=85, p_under=0.94),   # 94% @ 88c (+6c edge -> best gem!)
                 _mk_rung("Q1-U65", "q1", "total", 65.5, ask=92, bid=90, p_under=0.95),   # ask 92c > 90c -> excluded!
                 _mk_rung("Q1-U58-LAG", "q1", "total", 58.5, ask=65, bid=62, p_under=0.88),  # 65c / +23c gap -> blocked!
-                _mk_rung("Q1-U59-THIN", "q1", "total", 59.5, ask=88, bid=85, p_under=0.89),  # +1c edge -> blocked!
+                _mk_rung("Q1-U59-NEG", "q1", "total", 59.5, ask=89, bid=86, p_under=0.88),  # -1c negative EV -> blocked!
+                _mk_rung("Q1-U59-ZERO", "q1", "total", 59.0, ask=88, bid=85, p_under=0.88),  # 0c edge (< +1c) -> blocked!
             ],
             "spread": [_mk_rung("Q1-S9", "q1", "spread", 9.5, ask=83, bid=80, p_under=0.87)],  # +4c edge
         }
     }
+    # Also test Q2+ 80-84% positive-EV window (83% @ 78c = +5c edge) on full-game ladder when in Q2
+    g_q2_check = _mk_rung("FG-U225", "game", "total", 225.5, ask=78, bid=75, p_under=0.83)
+    g.ladder = [g_q2_check]
 
     db = DB(tmp_path / "test.db")
     engine = SimpleNamespace(
@@ -312,11 +316,29 @@ def test_pure_apollo_nba_show_favs_and_openrouter_routing(tmp_path):
     assert "Apollo v2" in res["picks"][0]["reason"]
     assert "Slow 5-min pace" in res["picks"][0]["reason"]
 
-    # Verify pick was persisted to favs_log (and 92c ask / 65c lag trap / quarter spread were NOT logged)
+    # Verify pick was persisted to favs_log (and 92c ask / 65c lag trap / quarter spread / negative EV were NOT logged)
     logged = brain.favs_log()
     assert logged["summary"]["total"] == 1
     assert {it["ticker"] for it in logged["items"]} == {"Q1-U61"}
     assert all(it["period"] == 1 and it["clock"] == "6:40" and it["source"] == "apollo_v2" for it in logged["items"])
+
+    # 1b. Widened safe positive-EV window: in Q2, 83% @ 78c (+5c) and 89% @ 88c (+1c) qualify,
+    # while negative-EV (88% @ 89c) and 0c-edge (88% @ 88c) are still strictly excluded!
+    g.period = 2
+    g.quarter_markets = {
+        "q2": {
+            "total": [
+                _mk_rung("Q2-U58-ONE", "q2", "total", 58.5, ask=88, bid=85, p_under=0.89),  # +1c edge -> qualifies!
+                _mk_rung("Q2-U57-ZERO", "q2", "total", 57.5, ask=88, bid=85, p_under=0.88),  # 0c edge -> blocked!
+                _mk_rung("Q2-U56-NEG", "q2", "total", 56.5, ask=89, bid=86, p_under=0.88),   # -1c edge -> blocked!
+            ]
+        }
+    }
+    res_q2 = asyncio.run(brain.favs(g.id))
+    assert [p["ticker"] for p in res_q2["picks"]] == ["FG-U225", "Q2-U58-ONE"]
+    assert res_q2["picks"][0]["ask"] == 78 and res_q2["picks"][0]["confidence"] == 0.83
+    assert res_q2["picks"][1]["ask"] == 88 and res_q2["picks"][1]["confidence"] == 0.89
+    g.period = 1  # restore for OpenRouter routing test below
 
     # 2. With OPENROUTER_API_KEY, NBA Watch and NBA Analyze route through OpenRouter (GPT-5.6 Sol)
     or_brain = Brain(
