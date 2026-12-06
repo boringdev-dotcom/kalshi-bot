@@ -121,7 +121,7 @@ def test_a_watched_soccer_bet_is_sold_when_the_match_turns():
 
 
 # ----------------------------------------------------------------- Claude decides
-from courtside.agent.watch import MIN_GAP_S, BetWatcher, checked  # noqa: E402
+from courtside.agent.watch import MIN_GAP_S, URGENT_GAP_S, BetWatcher, checked  # noqa: E402
 
 
 class FakeBrain:
@@ -156,12 +156,37 @@ def test_when_the_agent_looks_again():
     st = w.states[1]
     st.reviewed_at, st.p_at_review, st.signature = 0.0, 0.6, "Q2, risk low"
     w.record(1, verdict("hold", 0.6, "low"), "t")
-    assert w.why_now(1, p_now=0.1, signature="Q4, risk high", alarm=True, now=MIN_GAP_S - 1) is None  # too soon
+    # Normal slide / signature change still waits for the 45s cooldown
+    assert w.why_now(1, p_now=0.48, signature="Q3, risk high", alarm=False, now=MIN_GAP_S - 1) is None  # too soon
     assert "Alarm" in w.why_now(1, p_now=0.6, signature="Q2, risk low", alarm=True, now=MIN_GAP_S)
     assert "game changed" in w.why_now(1, p_now=0.6, signature="Q3, risk low", alarm=False, now=MIN_GAP_S)
     assert "slid from 60% to 48%" in w.why_now(1, p_now=0.48, signature="Q2, risk low", alarm=False, now=MIN_GAP_S)
     assert w.why_now(1, p_now=0.58, signature="Q2, risk low", alarm=False, now=MIN_GAP_S) is None  # calm and rated low
     assert w.why_now(1, p_now=0.58, signature="Q2, risk low", alarm=False, now=421) == "Routine check."
+
+
+def test_urgent_watch_fast_wakeup_bypasses_45s_cooldown_without_spam():
+    w = BetWatcher()
+    assert "First look" in w.why_now(1, p_now=0.88, signature="Q2, risk low", alarm=False, now=0.0)
+    st = w.states[1]
+    st.reviewed_at, st.p_at_review, st.signature, st.urgent_at_review = 0.0, 0.88, "Q2, risk low", False
+
+    # Even a >=20% plunge respects the 10s floor, then wakes immediately at 10s
+    assert w.why_now(1, p_now=0.60, signature="Q2, risk low", alarm=False, now=URGENT_GAP_S - 1) is None
+    msg = w.why_now(1, p_now=0.60, signature="Q2, risk low", alarm=False, now=URGENT_GAP_S)
+    assert msg is not None and "Urgent plunge" in msg
+
+    # Fresh Apollo sell escalation also wakes at 10s (without needing a 20% plunge)
+    msg2 = w.why_now(1, p_now=0.75, signature="Q2, risk low", alarm=False, now=URGENT_GAP_S, ml_wake="Apollo Watch alert", urgent=True)
+    assert msg2 is not None and "Apollo Watch alert" in msg2
+
+    # Once already reviewed under urgent=True, steady state falls back to MIN_GAP_S (no 10s spam loop)
+    st.reviewed_at, st.p_at_review, st.urgent_at_review = 20.0, 0.55, True
+    assert w.why_now(1, p_now=0.52, signature="Q2, risk low", alarm=False, now=20.0 + URGENT_GAP_S, ml_wake="Apollo Watch alert", urgent=True) is None
+    assert w.why_now(1, p_now=0.52, signature="Q2, risk low", alarm=False, now=20.0 + MIN_GAP_S, ml_wake="Apollo Watch alert", urgent=True) is not None
+    # Another fresh >=20% plunge (55% -> 30%) still breaks through at 10s
+    msg3 = w.why_now(1, p_now=0.30, signature="Q2, risk low", alarm=False, now=20.0 + URGENT_GAP_S, ml_wake="Apollo Watch alert", urgent=True)
+    assert msg3 is not None and "Urgent plunge" in msg3
 
 
 def test_a_sell_its_own_numbers_argue_against_is_held():

@@ -1390,9 +1390,25 @@ class Engine:
             if claude and not game.simulated:
                 where = f"Q{game.period}" if game.period <= 4 else "overtime"
                 signature = f"{where}, risk {game.risk.level}"
-                why = self.watcher.why_now(row["id"], p_now=p_now, signature=signature, alarm=signal is not None, now=now, ml_wake=ml_wake)
+                urgent = bool((ml_read and ml_read.get("recommend_sell")) or signal is not None)
+                why = self.watcher.why_now(
+                    row["id"],
+                    p_now=p_now,
+                    signature=signature,
+                    alarm=signal is not None,
+                    now=now,
+                    ml_wake=ml_wake,
+                    urgent=urgent,
+                )
                 if why:
-                    self.watcher.start(row["id"], self._ask_about_bet(row["id"], why), p_now=p_now, signature=signature, now=now)
+                    self.watcher.start(
+                        row["id"],
+                        self._ask_about_bet(row["id"], why),
+                        p_now=p_now,
+                        signature=signature,
+                        now=now,
+                        urgent=urgent,
+                    )
                 if not self.watcher.failed(row["id"]):
                     self._watch_seen.pop(row["id"], None)
                     continue

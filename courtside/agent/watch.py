@@ -12,9 +12,11 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Optional
 
-MIN_GAP_S = 45.0  # never ask about the same bet more often than this
+MIN_GAP_S = 45.0  # normal cooldown between Watch reviews of the same bet
+URGENT_GAP_S = 10.0  # fast-wakeup cooldown when Apollo flags a sell or win chance plunges
 EVERY_S = {"low": 420.0, "medium": 180.0, "high": 60.0}  # look again sooner the more worried the last read was
 SLIDE = 0.10  # a fall in win chance this big since the last look is worth a fresh one
+PLUNGE = 0.20  # a steep fall this big since the last look bypasses the 45s cooldown
 CONSISTENCY_CENTS = 10  # a "sell" whose own win estimate is worth this much more than the bid is not a sell
 
 
@@ -23,6 +25,7 @@ class WatchState:
     reviewed_at: float = -1e9  # time.monotonic() of the last look
     p_at_review: Optional[float] = None
     signature: str = ""
+    urgent_at_review: bool = False  # whether the previous review was already escalated
     every: float = EVERY_S["medium"]
     task: Optional[asyncio.Task] = None
     note: Optional[dict[str, Any]] = None  # Claude's last read, shown on the bet
@@ -59,13 +62,23 @@ class BetWatcher:
         alarm: bool,
         now: float,
         ml_wake: Optional[str] = None,
+        urgent: bool = False,
     ) -> Optional[str]:
-        """Why Claude should look at this bet now, or None if it is not time."""
+        """Why the agent should look at this bet now, or None if it is not time."""
         st = self.states.setdefault(bet_id, WatchState())
         if st.task is not None and not st.task.done():
             return None
         since = now - st.reviewed_at
-        if since < MIN_GAP_S:
+        plunge = (
+            p_now is not None
+            and st.p_at_review is not None
+            and st.p_at_review - p_now >= PLUNGE
+        )
+        # Fast-wakeup (10s) on a fresh sell escalation or a >=20% probability plunge,
+        # without tight-looping if the agent already reviewed this alert and chose hold.
+        fresh_urgent = (urgent and not st.urgent_at_review) or plunge
+        min_gap = URGENT_GAP_S if fresh_urgent else MIN_GAP_S
+        if since < min_gap:
             return None
         if st.reviewed_at < 0:
             return "First look: the owner just asked you to watch this bet."
@@ -77,7 +90,12 @@ class BetWatcher:
         if signature != st.signature:
             reasons.append(f"The game changed: now {signature} (was {st.signature}).")
         if p_now is not None and st.p_at_review is not None and st.p_at_review - p_now >= SLIDE:
-            reasons.append(f"The model's win chance slid from {st.p_at_review:.0%} to {p_now:.0%} since your last look.")
+            if plunge:
+                reasons.append(
+                    f"Urgent plunge: the model's win chance dropped from {st.p_at_review:.0%} to {p_now:.0%} since your last look."
+                )
+            else:
+                reasons.append(f"The model's win chance slid from {st.p_at_review:.0%} to {p_now:.0%} since your last look.")
         if reasons:
             return " ".join(reasons)
         return "Routine check." if since >= st.every else None
@@ -86,9 +104,18 @@ class BetWatcher:
         st = self.states.get(bet_id)
         return st.ml_read if st else None
 
-    def start(self, bet_id: int, job: Awaitable[Any], *, p_now: Optional[float], signature: str, now: float) -> None:
+    def start(
+        self,
+        bet_id: int,
+        job: Awaitable[Any],
+        *,
+        p_now: Optional[float],
+        signature: str,
+        now: float,
+        urgent: bool = False,
+    ) -> None:
         st = self.states.setdefault(bet_id, WatchState())
-        st.reviewed_at, st.p_at_review, st.signature = now, p_now, signature
+        st.reviewed_at, st.p_at_review, st.signature, st.urgent_at_review = now, p_now, signature, urgent
         st.task = asyncio.ensure_future(job)
 
     def record(self, bet_id: int, verdict: Optional[dict[str, Any]], at: str) -> None:

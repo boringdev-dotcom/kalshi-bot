@@ -93,9 +93,45 @@ function classifyTiming(game: Game): TimingRead {
     }
   }
 
-  // Quarter sweet spot: 7:30 down to 4:00 left in Q1–Q4
+  // Q2 starter-return transition: bench units run early Q2 and fresh starters sub back in around 5:30–5:00
+  if (p === 2) {
+    if (qMins > 6.5) {
+      const waitMin = Math.max(1, Math.ceil(qMins - 4.5))
+      return {
+        rank: 1,
+        tone: 'gold',
+        badge: 'Warming up',
+        headline: `Wait ~${waitMin} min for Q2 starters`,
+        detail: 'Bench units run early Q2. Wait until starters check back in around 5:30–4:30 before buying Q2 unders.',
+        markets: [],
+      }
+    }
+    if (qMins > 4.5) {
+      return {
+        rank: 1,
+        tone: 'gold',
+        badge: 'Q2 starter return — wait',
+        headline: 'Starters checking back in',
+        detail:
+          'Fresh starters usually return around the 5:30–5:00 timeout, which can flip a quiet bench quarter into a scoring burst. Wait until 4:30 or demand extra cushion on Q2 unders.',
+        markets: [],
+      }
+    }
+    if (qMins >= 2.0) {
+      return {
+        rank: 0,
+        tone: 'mint',
+        badge: 'Q2 window open',
+        headline: 'Good spot to press Show favs',
+        detail: 'Starters are back on the floor, foul counts are clear, and Q2 pace reflects real closing-half lineups while prices stay liquid.',
+        markets: ['Q2 total'],
+      }
+    }
+  }
+
+  // Quarter sweet spot: 7:30 down to 4:00 left in Q1, Q3, Q4
   if (qMins >= 4.0 && qMins <= 7.5) {
-    const markets = [`Q${p} total & spread`]
+    const markets = [`Q${p} total`]
     if (p === 3 && qMins <= 6.0) markets.push('Full-game spread & total')
     if (p === 4) markets.push('Full-game Q4 under')
     return {
@@ -302,9 +338,14 @@ function LiveGameTimingCard({ game }: { game: Game }) {
 
 const WINDOWS = [
   {
-    market: 'Quarter totals & spreads (Q1–Q4)',
+    market: 'Quarter totals (Q1, Q3, Q4)',
     window: '7:30 – 4:00 left in the quarter',
-    why: 'Enough live possessions for rolling 5-minute tempo, 3-point shooting regression, bench subs, and bonus fouls — while Kalshi still has liquid 85–90¢ strikes and room for Watch to exit if needed.',
+    why: 'Enough live possessions for rolling 5-minute tempo, 3-point shooting regression, bench subs, and bonus fouls — while Kalshi still has liquid 76–90¢ strikes and room for Watch to exit if needed.',
+  },
+  {
+    market: 'Q2 totals (after starter return)',
+    window: '4:30 – 2:00 left in Q2',
+    why: 'Bench units play early Q2 and fresh starters return around the 5:30–5:00 timeout. Waiting until 4:30 lets you read real closing-half lineups and fouls before taking a Q2 under.',
   },
   {
     market: 'Full-game Q4 unders (core play)',
@@ -322,6 +363,10 @@ const SKIP_RULES = [
   {
     title: 'First 3–4 minutes of a quarter',
     body: 'Too few possessions — two quick threes distort the pace while Kalshi still mostly reflects pregame odds.',
+  },
+  {
+    title: 'Q2 6:30 – 4:30 starter-return transition',
+    body: 'Early Q2 bench scoring often looks slow right before fresh starters check back in around the 5:15 timeout. Wait until 4:30 or demand extra cushion before buying Q2 unders.',
   },
   {
     title: 'Under 3:30 left in a close Q4 (≤ 8 pt margin)',
@@ -442,7 +487,7 @@ export default function Timing() {
             <div className="p-4 sm:p-5">
               <div className="text-sm font-medium text-white">3. Turn Watch on right away</div>
               <p className="mt-1 text-[13px] leading-relaxed text-mute">
-                Apollo Watch checks open bets every 2 seconds for free and immediately wakes Claude if the game turns against you.
+                Apollo Watch checks open bets every 2 seconds for free and wakes the Watch analyst in 10 seconds if a rapid burst hits.
               </p>
             </div>
           </Card>
