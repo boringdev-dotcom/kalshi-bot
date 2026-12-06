@@ -212,6 +212,21 @@ def apollo_auto_stake(equity: float, ask_cents: int, edge_cents: float, max_stak
     return round(min(max_stake, max(5.0, equity * frac)), 2)
 
 
+def apollo_window_label(game: Game) -> Optional[str]:
+    """Name of the active Apollo v2 Autopilot window on `game`, or None if outside all windows."""
+    if game.state != "live" or game.ml_pred is None or game.period < 1 or game.period > 4:
+        return None
+    q_mins = game.clock_seconds / 60.0
+    p = game.period
+    if p == 4 and 5.0 <= q_mins <= 10.0:
+        return "Q4"
+    if p in (1, 3) and 4.0 <= q_mins <= 7.5 and game.quarter_status(p) == "live":
+        return f"Q{p}"
+    if p == 2 and 2.0 <= q_mins <= 4.5 and game.quarter_status(2) == "live":
+        return "Q2"
+    return None
+
+
 def find_apollo_entries(
     game: Game,
     *,

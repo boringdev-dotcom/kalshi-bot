@@ -192,3 +192,22 @@ def test_apollo_autopilot_veto_blocks_entry_for_cooldown():
         assert calls["n"] == 1
 
     asyncio.run(run())
+
+
+def test_agent_status_reflects_apollo_quarter_windows():
+    engine = make_engine()
+    asyncio.run(engine.update_settings({"agent_enabled": True}))
+    # Q1 6:00 live game is inside Apollo window -> status says watching + scanning it
+    g_mil = _live_game(period=1, clock_seconds=360.0)
+    g_hou = _live_game(period=4, clock_seconds=90.0)  # Q4 1:30 -> past window
+    g_hou.id = "nba-auto-2"
+    engine.games = [g_hou, g_mil]
+    st = engine.agent_status()
+    assert st["state"] == "watching"
+    assert "Apollo scanning" in st["focus"] and "Q1 6:00" in st["focus"]
+
+    # Between windows (Q1 10:00 + Q4 1:30) -> shows waiting for next Apollo buy window, not "fourth quarter"
+    g_mil.clock_seconds, g_mil.clock = 600.0, "10:00"
+    st2 = engine.agent_status()
+    assert st2["state"] == "idle"
+    assert "Apollo buy window" in st2["focus"] and "Q1 10:00" in st2["focus"]

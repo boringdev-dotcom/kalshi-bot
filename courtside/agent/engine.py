@@ -40,6 +40,7 @@ from .policy import (
     ExitSignal,
     Skip,
     apollo_auto_stake,
+    apollo_window_label,
     exit_signal,
     find_apollo_entries,
     find_entries,
@@ -462,25 +463,36 @@ class Engine:
         p = self.playbook.params(Q4_UNDER)
         in_window = [
             g for g in self.games
-            if g.in_fourth and p["min_minutes_left"] <= g.minutes_left <= p["max_minutes_left"]
+            if (
+                apollo_window_label(g) is not None
+                if (not g.simulated and g.ml_pred is not None)
+                else (g.in_fourth and p["min_minutes_left"] <= g.minutes_left <= p["max_minutes_left"])
+            )
         ]
         live = [g for g in self.games if g.state == "live"]
+        acct = self.account()
+        max_loss = abs(float(self.settings["max_daily_loss"]))
+        loss_hit = float(acct.get("pnl_today") or 0.0) <= -max_loss
         if not self.settings["agent_enabled"]:
-            state, focus = "paused", "Paused. Open positions are not being managed."
+            state, focus = "paused", "Paused. Open positions are still watched if Watch is on."
         elif time.monotonic() - self._acted_at < 4:
             state, focus = "acting", "Placing an order"
+        elif loss_hit:
+            state = "watching" if open_n else "idle"
+            focus = f"Daily loss limit reached (-${-acct['pnl_today']:,.2f} / -${max_loss:,.0f} cap) — no new buys today"
         elif open_n or in_window:
             state = "watching"
             parts = []
             if open_n:
                 parts.append(f"managing {open_n} open position{'s' if open_n != 1 else ''}")
             if in_window:
-                parts.append("scanning " + ", ".join(g.label for g in in_window[:3]))
+                labels = [f"{g.label} (Q{g.period} {g.clock})" for g in in_window[:3]]
+                parts.append("Apollo scanning " + ", ".join(labels))
             focus = " · ".join(parts)
             focus = focus[0].upper() + focus[1:]
         elif live:
-            nxt = min(live, key=lambda g: g.seconds_remaining)
-            state, focus = "idle", f"Waiting for a fourth quarter. Closest: {nxt.label}, Q{nxt.period} {nxt.clock}"
+            summary = ", ".join(f"{g.label} (Q{g.period} {g.clock})" for g in live[:3])
+            state, focus = "idle", f"Waiting for next Apollo buy window · {summary}"
         else:
             state, focus = "idle", "No live games right now"
         return {"state": state, "last_tick": self.last_tick, "focus": focus, "ticks": self.ticks}
