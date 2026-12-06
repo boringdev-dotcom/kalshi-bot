@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { ChevronRight, Clock, ShieldCheck, Sparkles, TriangleAlert } from 'lucide-react'
+import { ChevronRight, Clock, ShieldCheck, Sparkles, Trophy, TriangleAlert } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Page } from '../components/Layout'
 import { gameStatus } from '../components/game/Scoreboard'
@@ -336,6 +336,48 @@ function LiveGameTimingCard({ game }: { game: Game }) {
   )
 }
 
+const MARKET_TIERS: {
+  rank: string
+  market: string
+  badge: string
+  tone: WindowTone
+  sweetSpot: string
+  why: string
+}[] = [
+  {
+    rank: '1',
+    market: 'Full-game Q4 unders',
+    badge: 'Best play',
+    tone: 'mint',
+    sweetSpot: '10:00 – 5:00 left in Q4 · 10+ pt lead ideal',
+    why: "Apollo v2's #1 edge — error drops to 7.91 RMSE in Q4 (24–1 / 96% on the 50-game Q4 test, 93.4% on ultra-confident holdout picks). Double-check with Analyse game on top spots.",
+  },
+  {
+    rank: '2',
+    market: 'Q1 & Q3 quarter unders',
+    badge: 'Strong',
+    tone: 'mint',
+    sweetSpot: '7:30 – 4:00 left · burst risk < 25%',
+    why: 'Starters open Q1 and Q3 and bench units usually sub in later, slowing pace instead of sparking a late burst. Best when neither team is in early bonus.',
+  },
+  {
+    rank: '3',
+    market: 'Q2 unders (after 4:30) & overs',
+    badge: 'Selective',
+    tone: 'gold',
+    sweetSpot: 'Q2 4:30 – 2:00 · prefer +3¢+ edge',
+    why: 'Wait until Q2 starters return after the ~5:15 timeout so closing-half pace is visible. For overs, look for genuine fast tempo or early bonus free throws.',
+  },
+  {
+    rank: '4',
+    market: 'Full-game spreads (Q3 & Q4)',
+    badge: 'Higher variance',
+    tone: 'slate',
+    sweetSpot: 'Q3 6:00 through mid-Q4 · +3¢+ edge',
+    why: 'Solid once a lead is established, though noisier than totals. Stick to +3¢+ edge and keep Watch on.',
+  },
+]
+
 const WINDOWS = [
   {
     market: 'Quarter totals (Q1, Q3, Q4)',
@@ -380,6 +422,7 @@ const SKIP_RULES = [
 
 export default function Timing() {
   const games = useStore((s) => s.games)
+  const equity = useStore((s) => s.app?.account?.equity ?? 0)
   const ordered = [...games].sort((a, b) => {
     const ra = classifyTiming(a).rank
     const rb = classifyTiming(b).rank
@@ -387,6 +430,7 @@ export default function Timing() {
     return a.start_time.localeCompare(b.start_time)
   })
   const openNow = ordered.filter((g) => classifyTiming(g).rank === 0).length
+  const sizeAt = (frac: number) => (equity > 0 ? `$${Math.max(5, Math.round(equity * frac))}` : `${(frac * 100).toFixed(1).replace(/\.0$/, '')}%`)
 
   return (
     <Page
@@ -425,6 +469,36 @@ export default function Timing() {
             ))}
           </div>
         )}
+      </section>
+
+      {/* Best market types ranking */}
+      <section className="mt-10">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Trophy size={16} className="text-mint" />
+            <h2 className="h-section">Best market types</h2>
+          </div>
+          <span className="text-xs text-dim">Ranked strongest → weakest</span>
+        </div>
+        <Card className="divide-y divide-hair">
+          {MARKET_TIERS.map((t) => (
+            <div key={t.market} className="flex flex-col gap-2 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-6 sm:p-5">
+              <div className="flex min-w-0 items-start gap-3 sm:w-72 sm:shrink-0">
+                <span className="num mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-xs font-semibold text-white">
+                  {t.rank}
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-white">{t.market}</span>
+                    <Badge tone={t.tone}>{t.badge}</Badge>
+                  </div>
+                  <div className="num mt-1 text-xs text-mint">{t.sweetSpot}</div>
+                </div>
+              </div>
+              <p className="min-w-0 flex-1 pl-9 text-[13px] leading-relaxed text-mute sm:pl-0">{t.why}</p>
+            </div>
+          ))}
+        </Card>
       </section>
 
       {/* Buy window cheat sheet */}
@@ -488,6 +562,14 @@ export default function Timing() {
               <div className="text-sm font-medium text-white">3. Turn Watch on right away</div>
               <p className="mt-1 text-[13px] leading-relaxed text-mute">
                 Apollo Watch checks open bets every 2 seconds for free and wakes the Watch analyst in 10 seconds if a rapid burst hits.
+              </p>
+            </div>
+            <div className="p-4 sm:p-5">
+              <div className="text-sm font-medium text-white">4. Size by edge &amp; take 1 best line per game</div>
+              <p className="mt-1 text-[13px] leading-relaxed text-mute">
+                With +3¢+ edge, risk around <span className="num font-medium text-slate-200">{sizeAt(0.04)}</span> at 78¢,{' '}
+                <span className="num font-medium text-slate-200">{sizeAt(0.055)}</span> at 84¢, or{' '}
+                <span className="num font-medium text-slate-200">{sizeAt(0.065)}</span> at 89¢ (half size on +1–2¢ picks; skip 89¢ at +1¢).
               </p>
             </div>
           </Card>
