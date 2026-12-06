@@ -290,12 +290,14 @@ export default function Settings() {
             <Card className="px-5">
               <div className="flex items-center gap-4 border-b border-hair py-4">
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-white">Trade on its own</div>
-                  <div className="hint mt-0.5">When on, the agent buys and sells by itself inside your limits. When off, it only watches.</div>
+                  <div className="text-sm font-medium text-white">Apollo v2 Autopilot</div>
+                  <div className="hint mt-0.5">
+                    When on, Apollo v2 scans live Q4, Q1, Q3, and post-4:30 Q2 unders (+3¢+ edge, liquid books, burst risk &lt;25%), sizes via Quarter-Kelly inside your limits, and exits via 10s Apollo Watch.
+                  </div>
                 </div>
                 <Toggle
                   checked={settings.agent_enabled}
-                  label="Agent trades on its own"
+                  label="Apollo v2 Autopilot"
                   tone={GREEN}
                   onChange={async (v) => {
                     try {
@@ -308,14 +310,12 @@ export default function Settings() {
               </div>
               <div className="flex items-center gap-4 py-4">
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-white">Claude checks each buy</div>
+                  <div className="text-sm font-medium text-white">GPT-5.6 Sol / Claude checks each buy</div>
                   <div className="hint mt-0.5">
-                    Before a real-game order goes out, Claude checks it against your guidance and past lessons, and can stop it or
-                    make it smaller.
-                    {!health.anthropic && <span className="text-gold"> Needs Claude to be connected (see below).</span>}
+                    Before a real-game autopilot order goes out, the co-analyst checks live play-by-play, fouls, and runs, and can veto or trim size.
                   </div>
                 </div>
-                <Toggle checked={settings.claude_review} label="Claude checks each buy" tone={GREEN} onChange={(v) => void save({ claude_review: v })} />
+                <Toggle checked={settings.claude_review} label="Co-analyst checks each buy" tone={GREEN} onChange={(v) => void save({ claude_review: v })} />
               </div>
             </Card>
           </Section>

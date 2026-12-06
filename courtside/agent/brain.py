@@ -181,13 +181,16 @@ WATCH_SCHEMA = {
     "additionalProperties": False,
 }
 
-REVIEW_SYSTEM = """You review one proposed trade for an automated NBA totals desk before the order is sent. The trade already passed the numeric rules; your job is to catch what the rules cannot see and to apply the owner's standing guidance and past lessons.
+REVIEW_SYSTEM = """You are the co-analyst reviewing one proposed NBA Under trade for an automated Apollo v2 desk before the order is sent.
 
-The play: in the fourth quarter, buy the under on a total well above the live line. It wins small most of the time and loses big rarely; the killers are late fouling in close games, a pace that is still accelerating, and overtime.
+Apollo v2 (a calibrated 6-season LightGBM + 128-play Sequence Net ensemble) already verified a +3c to +12c positive edge, liquid book, and safe timing window (Full-game Q4 Under, Q1/Q3 Under, or post-4:30 Q2 Under). Your job is to catch qualitative traps Apollo's numbers cannot see from the live play-by-play, fouls, and lineups:
+- Sudden scoring runs / multiple quick 3s / accelerating pace right now
+- Early team foul bonus (free throws inflating the quarter or Q4 total)
+- Close-game intentional fouling or overtime danger
+- Key defender fouling out or hot star checking back in
+- Stale score / data anomaly or an owner memory that directly applies
 
-`on_the_floor` lists what is happening in the game right now in plain sentences: who is in the bonus, players in foul trouble, hot shooters, runs, scoring bursts or droughts, benches in. A team in the bonus early in the fourth means more free throws, which pushes the total up.
-
-Approve unless you see a specific, stated reason not to: guidance or a lesson that clearly applies to this situation, or a concrete risk in the numbers the rules underweighted. Do not veto on general caution; the rules already require an edge. If the trade is fine but a memory suggests caution, approve with a smaller size_multiplier (0.25 to 1). Give the reason in one or two plain sentences that name the specific factor."""
+Approve unless you see a specific, concrete reason to veto. Do not veto out of vague caution; Apollo v2 is calibrated and already passed its edge and burst-risk checks. If the spot is valid but slightly noisy, approve with a trimmed size_multiplier (0.5 to 0.85). Give one or two crisp sentences naming the exact factor."""
 
 REFLECT_SYSTEM = """You write the lessons an NBA totals trading agent keeps in long-term memory. You are given one finished trade with its context and what happened. Write a single lesson the agent can act on next time it sees a similar spot.
 
@@ -412,29 +415,72 @@ class Brain:
 
     # ---------------------------------------------------------- pre-trade review
     async def review_entry(self, game: Game, plan: dict[str, Any], playbook: str) -> Optional[dict[str, Any]]:
-        """A fast yes/no on a proposed entry. None means 'no opinion' and the rules decide."""
+        """A fast yes/no on a proposed autopilot entry.
+
+        Uses GPT-5.6 Sol via OpenRouter when configured (falling back to Claude if unavailable).
+        None means 'no opinion' and the rules decide.
+        """
         cand, view = plan["cand"], plan["view"]
-        proposal = {
+        ctx = game.context or {}
+        market_label = cand.context.get("market_label") or f"under {cand.rung.strike:g}"
+        recent_plays = play_lines(game.plays[-60:]) if game.plays else ""
+        proposal: dict[str, Any] = {
             "game": game.label,
-            "state": {"clock": f"Q{game.period} {game.clock}", "total": game.total, "margin": game.margin,
-                      "projection": game.projection.mean if game.projection else None,
-                      "ot_chance": game.projection.p_ot if game.projection else None,
-                      "pace_per_48": game.projection.pace if game.projection else None,
-                      "pregame_total": game.pregame_total, "risk_flags": game.risk.flags,
-                      "on_the_floor": pattern_texts(game)},
-            "trade": {"buy": f"under {cand.rung.strike:g}", "price_cents": cand.price, "line": cand.reference,
-                      "line_source": cand.reference_source, "cushion_pts": round(cand.buffer, 1),
-                      "model_win_prob": round(cand.p_model, 4), "edge": round(cand.edge, 4),
-                      "stake": plan["cost"], "exit_profile": plan["profile"]},
-            "own_record_in_this_spot": {"trades": round(view["n"], 1), "mean_return": round(view["mean_return"], 4),
-                                        "blended_expected_return": round(view["ev"], 4)},
-            "playbook": playbook,
+            "state": {
+                "clock": f"Q{game.period} {game.clock}",
+                "score": f"{game.away.abbr} {game.away.score} - {game.home.score} {game.home.abbr}",
+                "total": game.total,
+                "margin": game.margin,
+                "projection": cand.context.get("projection") or (game.projection.mean if game.projection else None),
+                "ot_chance": game.projection.p_ot if game.projection else None,
+                "pace_per_48": game.projection.pace if game.projection else None,
+                "pregame_total": game.pregame_total,
+                "ml_burst_prob": ctx.get("ml_burst_prob"),
+                "ml_drivers": [d.get("text") for d in (ctx.get("ml_drivers") or [])[:4] if isinstance(d, dict)],
+                "team_fouls_this_period": [
+                    {"team": t["abbr"], "fouls": t["fouls"], "in_bonus": t["penalty"], "pts_last_5m": t["last5"], "starters_on": t["starters_on"]}
+                    for t in (ctx.get("teams") or [])
+                ],
+                "risk_flags": game.risk.flags,
+                "on_the_floor": pattern_texts(game),
+            },
+            "trade": {
+                "buy": market_label,
+                "segment": cand.rung.segment,
+                "price_cents": cand.price,
+                "bid_cents": cand.rung.no_bid,
+                "volume": round(cand.rung.volume),
+                "line": cand.reference,
+                "line_source": cand.reference_source,
+                "cushion_pts": round(cand.buffer, 1),
+                "apollo_win_prob": round(cand.p_model, 4),
+                "edge": round(cand.edge, 4),
+                "stake": plan["cost"],
+            },
+            "own_record_in_this_spot": {
+                "trades": round(view["n"], 1),
+                "mean_return": round(view["mean_return"], 4),
+                "blended_expected_return": round(view["ev"], 4),
+            },
             "recalled_memories": [
                 {"kind": m["kind"], "text": m["text"], "confidence": m["confidence"], "from_user": m["source"] == "user",
                  "simulated": m["simulated"]}
                 for m in plan["memories"]
             ],
         }
+        if not plan.get("apollo"):
+            proposal["playbook"] = playbook
+        user_msg = json.dumps(proposal)
+        if recent_plays:
+            user_msg += f"\n\n[latest play-by-play ({game.away.abbr}-{game.home.abbr})]\n{recent_plays}"
+
+        if self.cfg.has_openrouter:
+            verdict = await self._openrouter_json(REVIEW_SYSTEM, user_msg, REVIEW_SCHEMA, timeout=18.0)
+            if verdict is not None:
+                return verdict
+
+        if not self.available:
+            return None
         try:
             resp = await asyncio.wait_for(
                 self.client.messages.create(
@@ -442,9 +488,9 @@ class Brain:
                     max_tokens=2000,
                     system=REVIEW_SYSTEM,
                     output_config={"effort": "low", "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
-                    messages=[{"role": "user", "content": json.dumps(proposal)}],
+                    messages=[{"role": "user", "content": user_msg}],
                 ),
-                timeout=12,
+                timeout=15,
             )
             if resp.stop_reason != "end_turn":
                 return None

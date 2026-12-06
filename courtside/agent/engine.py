@@ -39,7 +39,9 @@ from .policy import (
     Candidate,
     ExitSignal,
     Skip,
+    apollo_auto_stake,
     exit_signal,
+    find_apollo_entries,
     find_entries,
     kalshi_fee,
     sell_floor,
@@ -103,6 +105,7 @@ class Engine:
         self._last_real = time.monotonic()
         self._last_skip: dict[str, set[str]] = {}
         self._cooldown: set[str] = set()  # games the agent already exited; no re-entry
+        self._bucket_cooldown: set[tuple[str, str]] = set()  # (game_id, segment) already exited by Apollo Autopilot
         self._archived: set[str] = set()  # finished games already saved to game_archive this run
         self._reviewing: set[str] = set()
         self._vetoed: dict[str, float] = {}
@@ -572,6 +575,7 @@ class Engine:
             self.timelines.clear()
             self.quarter_timelines.clear()
             self._cooldown.clear()
+            self._bucket_cooldown.clear()
             self._last_skip.clear()
             self.feed = self._make_feed()
             self._void_orphans()
@@ -584,6 +588,7 @@ class Engine:
             self.games, self.by_id = [], {}
             self.feed.reset()
             self._cooldown.clear()
+            self._bucket_cooldown.clear()
             self._last_skip.clear()
             self._void_orphans()
 
@@ -1057,6 +1062,9 @@ class Engine:
     async def _manage_exits(self) -> None:
         p = self.playbook.params(Q4_UNDER)
         for row in self.open_rows(agent_only=True):
+            if row.get("watch"):
+                # Live Apollo Autopilot positions are managed by Apollo-gated Watch (10s fast-wakeup + Sol).
+                continue
             game = self.by_id.get(row["game_id"])
             rung = game.rung(row["ticker"]) if game else None
             if not game or not rung or game.state != "live":
@@ -1128,15 +1136,65 @@ class Engine:
         return None
 
     async def _scan_entries(self) -> None:
-        if not self.playbook.enabled(Q4_UNDER):
-            return
-        p = self.playbook.params(Q4_UNDER)
-        # A quarter or spread bet of yours does not stop the agent making its own full-game total play.
-        held = {r["game_id"] for r in self.open_rows() if r["segment"] == "game" and r["kind"] == "total"}
+        open_all = self.open_rows()
+        held_buckets = {(r["game_id"], r["segment"]) for r in open_all}
+        held_game_totals = {r["game_id"] for r in open_all if r["segment"] == "game" and r["kind"] == "total"}
+        can_review = bool(
+            self.settings["claude_review"]
+            and self.brain
+            and getattr(self.brain, "nba_watch_available", self.brain.available)
+        )
+
         for game in self.games:
-            if game.id in held or game.id in self._reviewing or game.id in self._cooldown:
-                continue
             if self.settings["trading_mode"] == "live" and game.simulated:
+                continue
+
+            # Live NBA games with Apollo v2: run the Apollo v2 + GPT-5.6 Sol Autopilot
+            if not game.simulated and game.ml_pred is not None:
+                found = find_apollo_entries(game)
+                if found is None:
+                    continue
+                if isinstance(found, Skip):
+                    self._skip(game, found)
+                    continue
+                # Filter out buckets already held, on cooldown, under review, or recently vetoed
+                eligible = []
+                for c in found:
+                    bucket = (game.id, c.rung.segment)
+                    rkey = f"{game.id}:{c.rung.segment}"
+                    if bucket in held_buckets or bucket in self._bucket_cooldown:
+                        continue
+                    if c.rung.segment == "game" and game.id in self._cooldown:
+                        continue
+                    if rkey in self._reviewing or time.monotonic() < self._vetoed.get(rkey, 0.0):
+                        continue
+                    eligible.append(c)
+                if not eligible:
+                    continue
+                here = self.location()
+                if here and here["state"] == "expired":
+                    self._skip(game, Skip(
+                        "location", f"Pass on {game.label}: Kalshi needs your location",
+                        f"There is a play here, but Kalshi refuses buys until you verify your location again. {LOCATION_STEPS}",
+                    ))
+                    continue
+                plan = self._plan_apollo_entry(game, eligible)
+                if plan is None:
+                    continue
+                rkey = plan["review_key"]
+                if can_review:
+                    self._reviewing.add(rkey)
+                    asyncio.get_running_loop().create_task(self._review_then_enter(game.id, plan))
+                else:
+                    await self._enter(game, plan)
+                    held_buckets.add((game.id, plan["cand"].rung.segment))
+                continue
+
+            # Simulated / legacy games without Apollo v2: keep the original Q4 playbook path
+            if not self.playbook.enabled(Q4_UNDER):
+                continue
+            p = self.playbook.params(Q4_UNDER)
+            if game.id in held_game_totals or game.id in self._reviewing or game.id in self._cooldown:
                 continue
             if time.monotonic() < self._vetoed.get(game.id, 0.0):
                 continue
@@ -1157,12 +1215,57 @@ class Engine:
             if plan is None:
                 continue
             # Claude reviews real-market entries only: no point paying to second-guess invented games.
-            if self.settings["claude_review"] and self.brain and self.brain.available and not game.simulated:
+            if can_review and not game.simulated:
                 self._reviewing.add(game.id)
                 asyncio.get_running_loop().create_task(self._review_then_enter(game.id, plan))
             else:
                 await self._enter(game, plan)
-                held.add(game.id)
+                held_game_totals.add(game.id)
+
+    def _plan_apollo_entry(self, game: Game, candidates: list[Candidate]) -> Optional[dict[str, Any]]:
+        """Size the best Apollo v2 Autopilot candidate via Quarter-Kelly inside safety caps."""
+        cand = candidates[0]
+        acct = self.account()
+        equity = float(acct.get("equity") or acct.get("cash") or 0.0)
+        max_stake = float(self.settings["max_stake_per_trade"])
+        stake = apollo_auto_stake(equity, cand.price, cand.edge * 100.0, max_stake)
+        if self.book != "live":
+            stake = min(stake, float(acct.get("cash") or 0.0))
+        if stake <= 0:
+            return None
+        block = self._limit_block(stake)
+        if block:
+            which, message = block
+            if self._limit_noted != which:
+                self._limit_noted = which
+                self.hub.toast("warn", "Risk limit reached", message)
+            self._skip(game, Skip("limit", f"Pass on {game.label}: risk limit", message))
+            return None
+        self._limit_noted = ""
+        contracts, cost, _ = size_order(stake, cand.price)
+        if contracts <= 0:
+            return None
+        proj = game.projection
+        pace_gap = (proj.pace - (game.pregame_total or proj.pace)) if proj else 0.0
+        tags = situation_tags(
+            arm=cand.arm, home=game.home.abbr, away=game.away.abbr, p_ot=proj.p_ot if proj else 0.0, pace_gap=pace_gap,
+            extra=[f"pattern:{k}" for k in pattern_keys(game)] + [f"seg:{cand.rung.segment}", "apollo_v2"],
+        )
+        market_label = cand.context.get("market_label") or f"under {cand.rung.strike:g}"
+        memories = self.memory.recall(tags, text=f"{game.label} {market_label}", k=4)
+        view = self.learner.entry_view(cand.arm, cand.p_model, cand.price)
+        return {
+            "apollo": True,
+            "review_key": f"{game.id}:{cand.rung.segment}",
+            "ticker": cand.rung.ticker,
+            "cand": cand,
+            "view": view,
+            "contracts": contracts,
+            "cost": cost,
+            "profile": "balanced",
+            "memories": memories,
+            "tags": tags,
+        }
 
     def _plan_entry(self, game: Game, candidates: list[Candidate], p: dict[str, float]) -> Optional[dict[str, Any]]:
         views = [(c, self.learner.entry_view(c.arm, c.p_model, c.price)) for c in candidates]
@@ -1214,6 +1317,7 @@ class Engine:
         }
 
     async def _review_then_enter(self, game_id: str, plan: dict[str, Any]) -> None:
+        rkey = plan.get("review_key") or game_id
         try:
             game = self.by_id.get(game_id)
             if game is None:
@@ -1223,17 +1327,26 @@ class Engine:
             if game is None or game.state != "live":
                 return
             cand: Candidate = plan["cand"]
+            is_apollo = bool(plan.get("apollo"))
+            label = cand.context.get("market_label") or f"under {cand.rung.strike:g}"
+            reviewer = "GPT-5.6 Sol" if (self.brain and self.cfg.has_openrouter) else "Claude"
             if verdict and not verdict["approve"]:
-                self._vetoed[game_id] = time.monotonic() + 90
+                self._vetoed[rkey] = time.monotonic() + 90
                 self.decide(
-                    "skip", f"Claude passed on {game.label} under {cand.rung.strike:g}", verdict["reason"],
+                    "skip", f"{reviewer} passed on {game.label} {label}", verdict["reason"],
                     game=game, ticker=plan["ticker"], source="claude", confidence=0.7,
                     data={"price": f"{cand.price}c", "edge": f"{cand.edge * 100:+.1f}%"},
                     memory_ids=[m["id"] for m in plan["memories"]],
                 )
                 return
-            # The market moved while Claude was thinking: re-check the rules before acting.
-            fresh = find_entries(game, self.playbook.params(Q4_UNDER))
+            # The market moved while reviewing: re-check rules & buckets before acting.
+            if is_apollo:
+                held_buckets = {(r["game_id"], r["segment"]) for r in self.open_rows()}
+                if (game.id, cand.rung.segment) in held_buckets or (game.id, cand.rung.segment) in self._bucket_cooldown:
+                    return
+                fresh = find_apollo_entries(game)
+            else:
+                fresh = find_entries(game, self.playbook.params(Q4_UNDER))
             still = next((c for c in fresh if c.rung.ticker == plan["ticker"]), None) if isinstance(fresh, list) else None
             if still is None or still.price > cand.price + 1:
                 return
@@ -1243,27 +1356,59 @@ class Engine:
                 if mult < 1.0:
                     plan["contracts"] = max(1, int(plan["contracts"] * mult))
                 plan["claude_reason"] = verdict["reason"]
+                plan["reviewer"] = reviewer
+            plan["cost"] = round(plan["contracts"] * still.price / 100.0 + kalshi_fee(plan["contracts"], still.price), 2)
             if self._limit_block(plan["cost"]) is None:
                 await self._enter(game, plan)
         except Exception:
             log.exception("review/enter failed")
         finally:
-            self._reviewing.discard(game_id)
+            self._reviewing.discard(rkey)
 
     async def _enter(self, game: Game, plan: dict[str, Any]) -> None:
         cand: Candidate = plan["cand"]
         view = plan["view"]
         memory_ids = [m["id"] for m in plan["memories"]]
+        is_apollo = bool(plan.get("apollo"))
         try:
             pos = await self.open_position(
                 game, cand.rung, "under", plan["contracts"], cand.price,
-                opened_by="agent", strategy_id=Q4_UNDER, exit_profile=plan["profile"],
-                arm=cand.arm, context=cand.context, memory_ids=memory_ids,
+                opened_by="agent",
+                strategy_id="apollo_v2_auto" if is_apollo else Q4_UNDER,
+                exit_profile=plan["profile"],
+                arm=cand.arm,
+                context=cand.context,
+                memory_ids=memory_ids,
+                watch=is_apollo and not game.simulated,
             )
         except TradeError as exc:
             self._skip(game, Skip("order_failed", f"{game.label}: order not placed", str(exc)))
             return
         self._last_skip.pop(game.id, None)
+        if is_apollo:
+            label = cand.context.get("market_label") or f"Under {cand.rung.strike:g}"
+            proj_s = f"{cand.context['projection']:.1f}" if cand.context.get("projection") is not None else f"{cand.reference:g}"
+            burst_s = f" · burst risk {cand.context['burst_prob']:.0%}" if cand.context.get("burst_prob") is not None else ""
+            reviewer = plan.get("reviewer") or "GPT-5.6 Sol"
+            rev_note = f" {reviewer}: {plan['claude_reason']}" if plan.get("claude_reason") else ""
+            self.decide(
+                "enter",
+                f"Apollo Autopilot bought {game.label} {label} at {pos['entry_price']}c",
+                f"At {cand.context.get('clock', game.clock)} ({game.away.abbr} {game.away.score}–{game.home.score} {game.home.abbr}), "
+                f"Apollo v2 projects {proj_s} pts ({cand.buffer:+.1f} cushion) and rates {label} at {cand.p_model:.1%} "
+                f"vs {pos['entry_price']}c ask ({cand.edge * 100:+.1f}c edge{burst_s}). "
+                f"Quarter-Kelly stake: ${pos['cost']:,.2f} to win ${pos['max_profit']:,.2f}. "
+                f"Apollo-gated Watch is ON (10s fast-wakeup).{rev_note}",
+                game=game, ticker=cand.rung.ticker, confidence=cand.p_model,
+                source="claude" if plan.get("claude_reason") else "model", memory_ids=memory_ids,
+                data={
+                    "market": label, "projection": proj_s, "cushion": f"{cand.buffer:+.1f} pts",
+                    "price": f"{pos['entry_price']}c", "apollo": f"{cand.p_model:.1%}",
+                    "edge": f"{cand.edge * 100:+.1f}c", "stake": f"${pos['cost']:,.2f}",
+                    "to_win": f"${pos['max_profit']:,.2f}", "watch": "ON (10s)",
+                },
+            )
+            return
         p = self.playbook.params(Q4_UNDER)
         prof = EXIT_PROFILES[plan["profile"]]
         record = (
@@ -1321,7 +1466,7 @@ class Engine:
         ml_autosell = bool(self.settings.get("ml_watch_autosell"))
         predictor = get_predictor()
         now = time.monotonic()
-        for row in self.db.query("SELECT * FROM positions WHERE status='open' AND training=0 AND opened_by='user' AND watch=1"):
+        for row in self.db.query("SELECT * FROM positions WHERE status='open' AND training=0 AND watch=1"):
             game = self.by_id.get(row["game_id"])
             rung = game.rung(row["ticker"]) if game else None
             if not game or not rung or game.state != "live":
@@ -1376,9 +1521,12 @@ class Engine:
                 except TradeError as exc:
                     log.warning("apollo watch autosell failed for %s: %s", row["ticker"], exc)
                 else:
+                    if row["opened_by"] == "agent":
+                        self._bucket_cooldown.add((row["game_id"], row["segment"]))
+                    owner_word = "" if row["opened_by"] == "agent" else "your "
                     top_d = "; ".join(d["text"] for d in ml_read.get("drivers") or [])
                     self.decide(
-                        "exit", f"Apollo Watch sold your {row['game_label']} {self._label(row)} at {trade['exit_price']}c",
+                        "exit", f"Apollo Watch sold {owner_word}{row['game_label']} {self._label(row)} at {trade['exit_price']}c",
                         f"Apollo v2 rated win chance at {ml_read['p_win']:.0%} vs {bid}c bid "
                         f"({ml_read['bid_edge_cents']:+.1f}c over holding, burst risk {ml_read['burst_prob']:.0%}). "
                         f"{('Drivers: ' + top_d + '. ') if top_d else ''}{trade['pnl']:+,.2f} on the trade.",
@@ -1429,9 +1577,12 @@ class Engine:
             except TradeError as exc:
                 log.warning("watch: could not sell %s: %s", row["ticker"], exc)
                 continue
+            if row["opened_by"] == "agent":
+                self._bucket_cooldown.add((row["game_id"], row["segment"]))
+            owner_word = "" if row["opened_by"] == "agent" else "your "
             self.decide(
-                "exit", f"Sold your {row['game_label']} {self._label(row)} at {trade['exit_price']}c",
-                f"{why} You asked the agent to watch this bet, so it sold to keep what was left: "
+                "exit", f"Sold {owner_word}{row['game_label']} {self._label(row)} at {trade['exit_price']}c",
+                f"{why} Watch was watching this bet and sold to protect what was left: "
                 f"{trade['pnl']:+,.2f} on the trade.",
                 game=game, ticker=row["ticker"], confidence=0.8, source="rules",
                 data={"entry": f"{row['entry_price']}c", "sold": f"{trade['exit_price']}c", "win_chance": f"{p_now:.0%}"},
@@ -1503,14 +1654,18 @@ class Engine:
             except TradeError as exc:
                 log.warning("watch: could not sell %s: %s", row["ticker"], exc)
                 return
+            if row["opened_by"] == "agent":
+                self._bucket_cooldown.add((row["game_id"], row["segment"]))
+            owner_word = "" if row["opened_by"] == "agent" else "your "
             self.decide(
-                "exit", f"Sold your {label} at {trade['exit_price']}c", f"{verdict['reason']} {trade['pnl']:+,.2f} on the trade.",
+                "exit", f"Sold {owner_word}{label} at {trade['exit_price']}c", f"{verdict['reason']} {trade['pnl']:+,.2f} on the trade.",
                 game=game, ticker=row["ticker"], confidence=1 - verdict["win_chance"], source="claude",
                 data={"its_read": f"{verdict['win_chance']:.0%}", "sold": f"{trade['exit_price']}c", "paid": f"{row['entry_price']}c"},
             )
         elif why != "Routine check." or verdict["concern"] == "high":
+            owner_word = "" if row["opened_by"] == "agent" else "your "
             self.decide(
-                "hold", f"Holding your {label}", verdict["reason"],
+                "hold", f"Holding {owner_word}{label}", verdict["reason"],
                 game=game, ticker=row["ticker"], confidence=verdict["win_chance"], source="claude",
                 data={"its_read": f"{verdict['win_chance']:.0%}", "bid": f"{bid}c" if bid is not None else "none", "concern": verdict["concern"]},
             )
