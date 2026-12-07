@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -170,14 +171,34 @@ class SoccerDesk:
             raise SoccerTradeError("No bid to sell into right now.")
         if row["mode"] == "live":
             floor = sell_floor(bid)
+            order_side = "over" if row["side"] == "yes" else "under"
             try:
-                fill = await self.engine.kalshi.fill_order(row["ticker"], "over" if row["side"] == "yes" else "under", "sell", row["contracts"], floor)
+                fill = await self.engine.kalshi.fill_order(row["ticker"], order_side, "sell", row["contracts"], floor)
             except KalshiError as exc:
                 raise SoccerTradeError(str(exc)) from exc
-            if fill["filled"] <= 0:
+            sold = float(fill["filled"] or 0.0)
+            avg_px = float(fill["price"] or 0.0)
+            fees = float(fill["fees"] or 0.0)
+            rem = float(row["contracts"]) - sold
+            urgent_exit = reason in ("risk_exit", "stop_loss")
+            if (urgent_exit or sold <= 0) and rem > DUST and bid >= 12:
+                rescue_floor = max(5, min(floor - 3, int(round(bid * 0.70))))
+                if rescue_floor < floor:
+                    try:
+                        fill2 = await self.engine.kalshi.fill_order(row["ticker"], order_side, "sell", rem, rescue_floor)
+                    except KalshiError:
+                        fill2 = {"filled": 0.0, "price": 0.0, "fees": 0.0}
+                    f2 = float(fill2.get("filled") or 0.0)
+                    if f2 > 0:
+                        p2 = float(fill2.get("price") or 0.0)
+                        avg_px = (sold * avg_px + f2 * p2) / (sold + f2)
+                        sold += f2
+                        fees += float(fill2.get("fees") or 0.0)
+                        floor = rescue_floor
+            if sold <= 0:
                 raise SoccerTradeError(f"Nobody on Kalshi was buying at {floor}c or more, so nothing sold. All {row['contracts']:g} contracts are still yours.")
-            sold, px = fill["filled"], round(fill["price"], 2)
-            fees = fill["fees"] or kalshi_fee(sold, px)
+            px = round(avg_px, 2)
+            fees = fees or kalshi_fee(sold, px)
         else:
             sold, px, fees = row["contracts"], bid, kalshi_fee(row["contracts"], bid)
         keep = round(row["contracts"] - sold, 2)
@@ -203,6 +224,18 @@ class SoccerDesk:
         self.watcher.forget(row["id"])  # a fresh first look if it is switched back on
         return self._position({**row, "watch": bool(on)})
 
+    @staticmethod
+    def _goals_before_loss(row: dict[str, Any], match: Match) -> Optional[int]:
+        """For a Soccer total Under (`side == 'no'`), how many more goals cause an instant 0c loss."""
+        if row.get("kind") != "total" or row.get("side") != "no" or row.get("strike") is None:
+            return None
+        cur_goals = (
+            match.home.half_score + match.away.half_score
+            if (row.get("segment") == "1h" and match.period > 1)
+            else match.home.score + match.away.score
+        )
+        return max(0, math.ceil(float(row["strike"])) - int(cur_goals))
+
     async def _watch_bets(self) -> None:
         """Watched bets: Claude reads the match and says sell or hold. The fixed rule only acts when
         Claude is not connected or its last look got no answer."""
@@ -221,9 +254,33 @@ class SoccerDesk:
             if claude:
                 signature = (f"{match.home.short} {match.home.score}-{match.away.score} {match.away.short}, "
                              f"red cards {match.home.red_cards}-{match.away.red_cards}")
-                why = self.watcher.why_now(row["id"], p_now=p_now, signature=signature, alarm=signal is not None, now=now)
+                gbl = self._goals_before_loss(row, match)
+                prev_st = self.watcher.states.get(row["id"])
+                score_changed = bool(prev_st and prev_st.signature and prev_st.signature != signature)
+                cliff_wake = (
+                    f"CRITICAL (1 goal from instant 0c loss): {row['label']} has only 1 goal of cushion left — "
+                    f"one more shot drops the bid straight to 0c; weigh VAR stoppage time and attacking momentum."
+                    if gbl == 1 else None
+                )
+                urgent = bool(signal is not None or score_changed or gbl == 1)
+                why = self.watcher.why_now(
+                    row["id"],
+                    p_now=p_now,
+                    signature=signature,
+                    alarm=signal is not None,
+                    now=now,
+                    ml_wake=cliff_wake,
+                    urgent=urgent,
+                )
                 if why:
-                    self.watcher.start(row["id"], self._ask_about_bet(row["id"], why), p_now=p_now, signature=signature, now=now)
+                    self.watcher.start(
+                        row["id"],
+                        self._ask_about_bet(row["id"], why),
+                        p_now=p_now,
+                        signature=signature,
+                        now=now,
+                        urgent=urgent,
+                    )
                 if not self.watcher.failed(row["id"]):
                     self._watch_seen.pop(row["id"], None)
                     continue
@@ -247,12 +304,14 @@ class SoccerDesk:
             back = row["contracts"] * bid / 100.0 - kalshi_fee(row["contracts"], bid)
             sell_now = {"bid_cents": bid, "you_get_back": round(back, 2), "profit_or_loss": round(back - row["cost"], 2)}
         p_now = None if market.p_yes is None else (market.p_yes if row["side"] == "yes" else 1 - market.p_yes)
+        gbl = self._goals_before_loss(row, match)
         bet = {
             "bet": row["label"], "market": f"{'1st half' if row['segment'] == '1h' else 'full match'} {row['kind']}",
             "contracts": row["contracts"], "paid_cents": row["entry_price"], "cost": row["cost"],
             "pays_if_it_wins": row["contracts"], "loses_if_wrong": row["cost"], "sell_now": sell_now,
             "goals_model_win_chance_now": None if p_now is None else round(p_now, 3),
             "goals_model_win_chance_when_bought": row["p_entry"],
+            "goals_before_instant_loss": gbl,
             "bought_at": f"{(row['context'] or {}).get('minute') or 'before kickoff'}, score then {(row['context'] or {}).get('score')}",
         }
         verdict = await self.engine.brain.review_watched(match.id, bet, why)

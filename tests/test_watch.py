@@ -302,3 +302,36 @@ def test_claude_sells_a_watched_soccer_bet_when_the_match_turns():
     assert "game changed" in engine.brain.asked[1][2] and "0-2" in engine.brain.asked[1][2]
     assert engine.brain.asked[0][1]["paid_cents"] == pos["entry_price"]
     assert desk.trades_api()[0]["exit_reason"] == "risk_exit"
+
+
+def test_soccer_watch_urgent_1_goal_cliff_and_walkdown_rescue():
+    desk, engine = make_desk()
+    engine.brain = FakeBrain(
+        verdict("hold", 0.90, "low", "Quiet opening."),
+        verdict("sell", 0.65, "high", "1-1 with VAR stoppage and home team pressing — bail before 3rd goal cliff."),
+    )
+    m = with_markets(a_match(lam_home=1.3, lam_away=1.0))
+    model.price(m)
+    desk.matches, desk.by_id = [m], {m.id: m}
+    # Pick 1H Under 2.5 goals (side="no" on total strike 2.5)
+    u25 = next(x for x in m.markets if x.kind == "total" and x.strike == 2.5)
+    u25.no_ask, u25.no_bid, u25.yes_ask, u25.yes_bid, u25.p_yes = 90, 88, 12, 10, 0.10
+    asyncio.run(desk.order(u25.ticker, "no", 20, 90, watch=True))
+    m.state, m.period = "live", 1
+
+    async def run():
+        await look(desk, desk._watch_bets)  # first look at 0-0
+        assert engine.brain.asked[0][1]["goals_before_instant_loss"] == 3
+
+        # Score jumps to 1-1 -> 1 goal from instant 0c loss! Wakes in 10s (not 45s!)
+        m.home.score, m.away.score = 1, 1
+        u25.no_bid, u25.no_ask, u25.p_yes = 72, 75, 0.25
+        for st in desk.watcher.states.values():
+            st.reviewed_at -= URGENT_GAP_S + 1  # only 11s elapsed (< 45s!)
+        await look(desk, desk._watch_bets)
+
+    asyncio.run(run())
+    assert desk.positions_api() == []
+    assert "1 goal from instant 0c loss" in engine.brain.asked[1][2]
+    assert engine.brain.asked[1][1]["goals_before_instant_loss"] == 1
+    assert desk.trades_api()[0]["exit_price"] == 72
