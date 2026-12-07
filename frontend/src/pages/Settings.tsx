@@ -290,9 +290,9 @@ export default function Settings() {
             <Card className="px-5">
               <div className="flex items-center gap-4 border-b border-hair py-4">
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-white">Apollo v2 Autopilot</div>
+                  <div className="text-sm font-medium text-white">Apollo v2 Autopilot (Q4 benchmark mode)</div>
                   <div className="hint mt-0.5">
-                    When on, Apollo v2 scans live Q4, Q1, Q3, and post-4:30 Q2 unders (+3¢+ edge, liquid books, burst risk &lt;25%), sizes via Quarter-Kelly inside your limits, and exits via 10s Apollo Watch.
+                    Full-game Q4 unders only (10:00–5:00 left, 86–96% Apollo, 82–90¢ ask, +3¢ to +10¢ edge, 2-tick lag check, burst risk &lt;25%). Quarter totals stay manual via Show favs.
                   </div>
                 </div>
                 <Toggle

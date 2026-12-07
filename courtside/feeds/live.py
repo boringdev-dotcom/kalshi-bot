@@ -424,13 +424,13 @@ class LiveFeed:
                 else:
                     cold_due.append((q, kind))
 
-        # Initial load fetches sequentially (150ms apart, zero burst); ongoing ticks cap to 2 hot + 1 cold.
+        # Initial load fetches sequentially (250ms apart); ongoing ticks cap to 1 series per 2s tick to eliminate 429s.
         if initial_due:
             batch = initial_due
-            gap_s = 0.15
-        else:
-            batch = hot_due[:2] + (cold_due[:1] if len(hot_due) < 2 else [])
             gap_s = 0.25
+        else:
+            batch = hot_due[:1] if hot_due else cold_due[:1]
+            gap_s = 0.35
         if not batch:
             return
         for idx, (q, kind) in enumerate(batch):
@@ -439,21 +439,21 @@ class LiveFeed:
             is_hot = q in hot and (q == 0 or kind == "total")
             is_warm_qspread = q in hot and q > 0 and kind == "spread"
             # Stagger cold timers slightly so they never expire together in one burst.
-            stagger = (q * 2 + (1 if kind == "spread" else 0)) * 7.0
+            stagger = (q * 2 + (1 if kind == "spread" else 0)) * 9.0
             self._next_quarter[(q, kind)] = now + (
-                5.0 if (is_hot and any_live)
-                else 25.0 if (is_warm_qspread and any_live)
-                else (120.0 + stagger) if any_live
-                else (240.0 + stagger)
+                8.0 if (is_hot and any_live)
+                else 45.0 if (is_warm_qspread and any_live)
+                else (180.0 + stagger) if any_live
+                else (300.0 + stagger)
             )
             segment = "game" if q == 0 else f"q{q}"
             series = NBA_SPREAD_SERIES if q == 0 else quarter_series(q, kind)
             try:
                 events = await self.kalshi.events(series)
             except Exception as exc:
-                # Back off slightly longer on 429 so we recover cleanly instead of retrying immediately.
+                # Back off 30s on 429 so we recover cleanly instead of retrying immediately.
                 if "429" in str(exc):
-                    self._next_quarter[(q, kind)] = now + 20.0
+                    self._next_quarter[(q, kind)] = now + 30.0
                 log.warning("Kalshi %s %s fetch failed: %s", segment, kind, exc)
                 continue
             for game in self.games.values():
@@ -467,6 +467,33 @@ class LiveFeed:
                         game.spreads = rungs
                     else:
                         game.quarter_markets.setdefault(segment, {})[kind] = rungs
+                        if kind == "total" and game.state == "live" and game.period == q:
+                            self._check_quarter_kalshi_jump(game, segment, rungs)
+
+    def _check_quarter_kalshi_jump(self, game: Game, segment: str, rungs: list[Rung]) -> None:
+        """Detect sudden active-quarter Kalshi total jumps (>=2 pts in <=8s) while score hasn't updated."""
+        imp = implied_total(rungs)
+        if imp is None:
+            return
+        now_wall = time.time()
+        sig = (game.period, game.away.score, game.home.score)
+        key = f"{game.id}:{segment}"
+        hist = self._kalshi_hist.setdefault(key, [])
+        if hist and hist[-1][2] != sig and game.context:
+            game.context.pop("feed_stale_until", None)
+            game.context.pop("feed_stale_reason", None)
+        hist = [h for h in hist if now_wall - h[0] <= 8.0]
+        for prev_t, prev_imp, prev_sig in hist:
+            if prev_sig == sig and abs(imp - prev_imp) >= 2.0:
+                if game.context is None:
+                    game.context = {}
+                game.context["feed_stale_until"] = now_wall + 4.5
+                game.context["feed_stale_reason"] = (
+                    f"{segment.upper()} Kalshi line moved {imp - prev_imp:+.1f} pts while score is catching up"
+                )
+                break
+        hist.append((now_wall, imp, sig))
+        self._kalshi_hist[key] = hist
 
     def _quarter_rung(self, game: Game, segment: str, kind: str, m: dict[str, Any]) -> Optional[Rung]:
         strike = m.get("floor_strike")

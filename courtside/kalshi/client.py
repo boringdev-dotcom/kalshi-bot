@@ -43,7 +43,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 
 API_PREFIX = "/trade-api/v2"
 PUBLIC_HOST = "https://api.elections.kalshi.com"
-READS_PER_SECOND = 4.0  # stay safely under Kalshi's sustained GET /events rate limit on shared cloud IPs
+READS_PER_SECOND = 2.5  # stay safely under Kalshi's sustained GET /events rate limit on shared cloud IPs (shared with soccer)
 NBA_TOTAL_SERIES = "KXNBATOTAL"
 NBA_SPREAD_SERIES = "KXNBASPREAD"  # full-game spreads; quarters have their own series below
 CENTICENTS_PER_DOLLAR = 10_000  # shard transfers are sized in hundredths of a cent

@@ -62,6 +62,7 @@ NOT_WATCHING = "The agent will not sell it; it is recording the bet and how it e
 LOCATION_WARN = timedelta(hours=24)  # say Kalshi's location check is about to run out this long before
 LOCATION_EVERY_S = 300  # how often its date is read; more often once it has run out, to notice a renewal
 LOCATION_EXPIRED_EVERY_S = 30
+APOLLO_CONFIRM_S = 3.5  # edge + score must hold across 2 live ticks (~4s) to defeat ESPN feed lag
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "trading_mode": "paper",
@@ -107,6 +108,7 @@ class Engine:
         self._last_skip: dict[str, set[str]] = {}
         self._cooldown: set[str] = set()  # games the agent already exited; no re-entry
         self._bucket_cooldown: set[tuple[str, str]] = set()  # (game_id, segment) already exited by Apollo Autopilot
+        self._confirm_entry: dict[tuple[str, str], tuple[str, int, float]] = {}  # (game_id, seg) -> (ticker, score_total, first_seen)
         self._archived: set[str] = set()  # finished games already saved to game_archive this run
         self._reviewing: set[str] = set()
         self._vetoed: dict[str, float] = {}
@@ -588,6 +590,7 @@ class Engine:
             self.quarter_timelines.clear()
             self._cooldown.clear()
             self._bucket_cooldown.clear()
+            self._confirm_entry.clear()
             self._last_skip.clear()
             self.feed = self._make_feed()
             self._void_orphans()
@@ -601,6 +604,7 @@ class Engine:
             self.feed.reset()
             self._cooldown.clear()
             self._bucket_cooldown.clear()
+            self._confirm_entry.clear()
             self._last_skip.clear()
             self._void_orphans()
 
@@ -1161,12 +1165,14 @@ class Engine:
             if self.settings["trading_mode"] == "live" and game.simulated:
                 continue
 
-            # Live NBA games with Apollo v2: run the Apollo v2 + GPT-5.6 Sol Autopilot
+            # Live NBA games with Apollo v2: run the high-conviction Q4 Apollo v2 + GPT-5.6 Sol Autopilot
             if not game.simulated and game.ml_pred is not None:
                 found = find_apollo_entries(game)
                 if found is None:
+                    self._confirm_entry.pop((game.id, "game"), None)
                     continue
                 if isinstance(found, Skip):
+                    self._confirm_entry.pop((game.id, "game"), None)
                     self._skip(game, found)
                     continue
                 # Filter out buckets already held, on cooldown, under review, or recently vetoed
@@ -1182,6 +1188,17 @@ class Engine:
                         continue
                     eligible.append(c)
                 if not eligible:
+                    self._confirm_entry.pop((game.id, "game"), None)
+                    continue
+                # 2-tick (~4s) lag confirmation: edge & score must stay stable across ticks before ordering.
+                top = eligible[0]
+                ckey = (game.id, top.rung.segment)
+                now_mono = time.monotonic()
+                prev = self._confirm_entry.get(ckey)
+                if prev is None or prev[0] != top.rung.ticker or prev[1] != game.total:
+                    self._confirm_entry[ckey] = (top.rung.ticker, game.total, now_mono)
+                    continue
+                if now_mono - prev[2] < APOLLO_CONFIRM_S:
                     continue
                 here = self.location()
                 if here and here["state"] == "expired":
@@ -1193,6 +1210,7 @@ class Engine:
                 plan = self._plan_apollo_entry(game, eligible)
                 if plan is None:
                     continue
+                self._confirm_entry.pop(ckey, None)
                 rkey = plan["review_key"]
                 if can_review:
                     self._reviewing.add(rkey)

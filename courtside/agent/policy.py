@@ -185,12 +185,14 @@ def find_entries(game: Game, p: dict[str, float]) -> list[Candidate] | Skip | No
 
 
 # ------------------------------------------------ Apollo v2 Autopilot (live NBA)
-APOLLO_AUTO_MIN_P = 0.80
+# Locked strictly to the proven 16-0 / 24-1 (96%) Q4 benchmark band:
+# Full-game Q4 Unders only, 86-96% Apollo probability, 82-90c ask, +3c to +10c edge.
+APOLLO_AUTO_MIN_P = 0.86
 APOLLO_AUTO_MAX_P = 0.96
-APOLLO_AUTO_MIN_ASK = 72
+APOLLO_AUTO_MIN_ASK = 82
 APOLLO_AUTO_MAX_ASK = 90
-APOLLO_AUTO_MIN_EDGE_CENTS = 3.0   # A+ spots only on autopilot (+3c to +12c)
-APOLLO_AUTO_MAX_EDGE_CENTS = 12.0  # >12c vs live Kalshi usually means feed lag
+APOLLO_AUTO_MIN_EDGE_CENTS = 3.0   # A+ Q4 spots only on autopilot (+3c to +10c)
+APOLLO_AUTO_MAX_EDGE_CENTS = 10.0  # >10c vs live Kalshi in Q4 usually means feed lag
 APOLLO_AUTO_MIN_VOLUME = 100.0     # liquid books so 10s Watch can exit cleanly
 APOLLO_AUTO_MAX_SPREAD_CENTS = 6
 APOLLO_AUTO_MAX_BURST = 0.25       # skip unders when 3-min scoring burst risk >= 25%
@@ -213,18 +215,11 @@ def apollo_auto_stake(equity: float, ask_cents: int, edge_cents: float, max_stak
 
 
 def apollo_window_label(game: Game) -> Optional[str]:
-    """Name of the active Apollo v2 Autopilot window on `game`, or None if outside all windows."""
-    if game.state != "live" or game.ml_pred is None or game.period < 1 or game.period > 4:
+    """Name of the active Apollo v2 Autopilot window on `game`, or None if outside Q4 window."""
+    if game.state != "live" or game.ml_pred is None or game.period != 4:
         return None
     q_mins = game.clock_seconds / 60.0
-    p = game.period
-    if p == 4 and 5.0 <= q_mins <= 10.0:
-        return "Q4"
-    if p in (1, 3) and 4.0 <= q_mins <= 7.5 and game.quarter_status(p) == "live":
-        return f"Q{p}"
-    if p == 2 and 2.0 <= q_mins <= 4.5 and game.quarter_status(2) == "live":
-        return "Q2"
-    return None
+    return "Q4" if 5.0 <= q_mins <= 10.0 else None
 
 
 def find_apollo_entries(
@@ -234,29 +229,21 @@ def find_apollo_entries(
 ) -> list[Candidate] | Skip | None:
     """Qualifying Apollo v2 Autopilot entries on a live NBA game, best first.
 
-    Covers proven timing windows only:
-    - Tier 1: Full-game Q4 Under (10:00 - 5:00 left, skips close crunch time & >=12% OT risk)
-    - Tier 2: Q1 & Q3 Quarter Under (7:30 - 4:00 left)
-    - Tier 3: Q2 Quarter Under (4:30 - 2:00 left, strictly after starter-return transition)
-
-    Enforces A+ positive edge (+3c to +12c), ask 72-90c, model 80-96%, real exit liquidity
-    (volume >= 100, spread <= 6c), burst risk < 25%, and the Kalshi stale-feed guard.
+    Locked strictly to our highest-accuracy benchmark strategy:
+    - Full-game Q4 Under (10:00 - 5:00 left in Q4, 7.91 RMSE, 96% / 16-0 with Sol)
+    - Skips tight crunch time (<=5:30 & <=8 pt margin), >=12% OT risk, >=25% 3-min burst risk
+    - Enforces 86-96% Apollo probability, 82-90c ask, +3c to +10c edge, liquid books (vol>=100, spread<=6c),
+      and the Kalshi stale-feed guard. Quarter totals stay manual via Show favs.
     """
     pred = game.ml_pred
-    if game.state != "live" or pred is None or game.period < 1 or game.period > 4:
+    if game.state != "live" or pred is None or game.period != 4:
         return None
 
     q_mins = game.clock_seconds / 60.0
-    p = game.period
-    ctx = game.context or {}
-
-    # Check which proven windows are open right now.
-    want_q4_full = p == 4 and 5.0 <= q_mins <= 10.0
-    want_q13 = p in (1, 3) and 4.0 <= q_mins <= 7.5 and game.quarter_status(p) == "live"
-    want_q2 = p == 2 and 2.0 <= q_mins <= 4.5 and game.quarter_status(2) == "live"
-    if not (want_q4_full or want_q13 or want_q2):
+    if not (5.0 <= q_mins <= 10.0):
         return None
 
+    ctx = game.context or {}
     now_val = time.time() if now_ts is None else now_ts
     stale_until = float(ctx.get("feed_stale_until") or 0.0)
     if stale_until > now_val:
@@ -268,106 +255,81 @@ def find_apollo_entries(
         return Skip(
             "high_burst",
             f"Pass on {game.label}: high scoring burst risk ({float(burst):.0%})",
-            f"Apollo v2 puts 3-minute burst risk at {float(burst):.0%} (limit {APOLLO_AUTO_MAX_BURST:.0%}). Skipping fresh unders.",
-            {"clock": f"Q{p} {game.clock}", "burst": f"{float(burst):.0%}"},
+            f"Apollo v2 puts 3-minute burst risk at {float(burst):.0%} (limit {APOLLO_AUTO_MAX_BURST:.0%}). Skipping fresh Q4 unders.",
+            {"clock": f"Q4 {game.clock}", "burst": f"{float(burst):.0%}"},
+        )
+
+    p_ot = float(game.projection.p_ot) if game.projection else float(pred.p_ot)
+    tight_late = q_mins <= 5.5 and game.margin <= 8
+    if p_ot >= APOLLO_AUTO_MAX_OT or tight_late:
+        return Skip(
+            "close_game",
+            f"Pass on {game.label}: tight Q4 / OT risk ({p_ot:.0%})",
+            f"{game.margin}-pt game with {game.clock} left and {p_ot:.0%} OT chance — skipping full-game Q4 under.",
+            {"clock": f"Q4 {game.clock}", "margin": game.margin, "ot_chance": f"{p_ot:.0%}"},
         )
 
     drivers = [d["text"] for d in (ctx.get("ml_drivers") or [])[:3] if isinstance(d, dict) and d.get("text")]
-    out: list[tuple[int, Candidate]] = []
+    ref, ref_src = reference_line(game)
+    proj_mean = game.projection.mean if game.projection else (game.total + pred.reg_rem_mean + pred.p_ot * pred.ot_mean)
+    ref_val = ref if ref is not None else proj_mean
+    ref_label = ref_src or "Apollo v2"
 
-    def scan_rungs(rungs: list[Rung], *, tier: int, market_label: str, proj_mean: float, ref: float, ref_src: str) -> None:
-        for r in rungs:
-            ask = r.no_ask
-            bid = r.no_bid
-            p_u = r.p_under
-            if ask is None or bid is None or p_u is None:
-                continue
-            if r.volume < APOLLO_AUTO_MIN_VOLUME or (ask - bid) > APOLLO_AUTO_MAX_SPREAD_CENTS:
-                continue
-            if not (APOLLO_AUTO_MIN_P - 1e-9 <= p_u <= APOLLO_AUTO_MAX_P + 1e-9):
-                continue
-            if not (APOLLO_AUTO_MIN_ASK <= ask <= APOLLO_AUTO_MAX_ASK):
-                continue
-            edge_c = p_u * 100.0 - ask
-            if not (APOLLO_AUTO_MIN_EDGE_CENTS - 1e-9 <= edge_c <= APOLLO_AUTO_MAX_EDGE_CENTS + 1e-9):
-                continue
-            buffer = r.strike - proj_mean
-            cand = Candidate(
+    out: list[Candidate] = []
+    for r in game.ladder:
+        ask = r.no_ask
+        bid = r.no_bid
+        p_u = r.p_under
+        if ask is None or bid is None or p_u is None:
+            continue
+        if r.volume < APOLLO_AUTO_MIN_VOLUME or (ask - bid) > APOLLO_AUTO_MAX_SPREAD_CENTS:
+            continue
+        if not (APOLLO_AUTO_MIN_P - 1e-9 <= p_u <= APOLLO_AUTO_MAX_P + 1e-9):
+            continue
+        if not (APOLLO_AUTO_MIN_ASK <= ask <= APOLLO_AUTO_MAX_ASK):
+            continue
+        edge_c = p_u * 100.0 - ask
+        if not (APOLLO_AUTO_MIN_EDGE_CENTS - 1e-9 <= edge_c <= APOLLO_AUTO_MAX_EDGE_CENTS + 1e-9):
+            continue
+        buffer = r.strike - proj_mean
+        out.append(
+            Candidate(
                 rung=r,
                 price=ask,
                 p_model=p_u,
                 edge=edge_c / 100.0,
                 buffer=buffer,
-                reference=ref,
-                reference_source=ref_src,
+                reference=ref_val,
+                reference_source=ref_label,
                 arm=arm_key(max(0.0, buffer), q_mins, game.margin),
                 context={
                     "autopilot": "apollo_v2",
-                    "tier": tier,
+                    "tier": 1,
                     "segment": r.segment,
-                    "market_label": f"{market_label} Under {r.strike:g}",
-                    "period": p,
-                    "clock": f"Q{p} {game.clock}",
+                    "market_label": f"Full-game Under {r.strike:g}",
+                    "period": 4,
+                    "clock": f"Q4 {game.clock}",
                     "minutes_left": round(q_mins, 2),
                     "total": game.total,
                     "margin": game.margin,
-                    "line": round(ref, 1),
-                    "line_source": ref_src,
+                    "line": round(ref_val, 1),
+                    "line_source": ref_label,
                     "projection": round(proj_mean, 1),
                     "buffer": round(buffer, 1),
-                    "p_ot": round(float(game.projection.p_ot), 3) if game.projection else round(float(pred.p_ot), 3),
+                    "p_ot": round(p_ot, 3),
                     "burst_prob": round(float(burst), 3) if burst is not None else None,
                     "drivers": drivers,
                     "volume": round(r.volume),
                     "spread": ask - bid,
-                    "when": f"Q{p} {game.clock}",
+                    "when": f"Q4 {game.clock}",
                 },
             )
-            out.append((tier, cand))
-
-    # Tier 1: Full-game Q4 Under
-    if want_q4_full:
-        p_ot = float(game.projection.p_ot) if game.projection else float(pred.p_ot)
-        tight_late = q_mins <= 5.5 and game.margin <= 8
-        if p_ot >= APOLLO_AUTO_MAX_OT or tight_late:
-            if not (want_q13 or want_q2):
-                return Skip(
-                    "close_game",
-                    f"Pass on {game.label}: tight Q4 / OT risk ({p_ot:.0%})",
-                    f"{game.margin}-pt game with {game.clock} left and {p_ot:.0%} OT chance — skipping full-game Q4 under.",
-                    {"clock": f"Q4 {game.clock}", "margin": game.margin, "ot_chance": f"{p_ot:.0%}"},
-                )
-        else:
-            ref, ref_src = reference_line(game)
-            proj_mean = game.projection.mean if game.projection else (game.total + pred.reg_rem_mean + pred.p_ot * pred.ot_mean)
-            scan_rungs(
-                game.ladder,
-                tier=1,
-                market_label="Full-game",
-                proj_mean=proj_mean,
-                ref=ref if ref is not None else proj_mean,
-                ref_src=ref_src or "Apollo v2",
-            )
-
-    # Tier 2 (Q1/Q3) & Tier 3 (Q2 after 4:30): Active Quarter Total Under
-    if want_q13 or want_q2:
-        seg = f"q{p}"
-        q_rungs = (game.quarter_markets.get(seg) or {}).get("total") or []
-        q_proj = float(pred.q_total_mean)
-        scan_rungs(
-            q_rungs,
-            tier=2 if want_q13 else 3,
-            market_label=seg.upper(),
-            proj_mean=q_proj,
-            ref=q_proj,
-            ref_src="Apollo v2",
         )
 
     if not out:
         return None
-    # Best tier first (Q4 Full-game > Q1/Q3 > Q2), then highest edge, then deepest volume.
-    out.sort(key=lambda tc: (tc[0], -tc[1].edge, -tc[1].rung.volume, -tc[1].p_model))
-    return [c for _, c in out]
+    out.sort(key=lambda c: (-c.edge, -c.rung.volume, -c.p_model))
+    return out
 
 
 @dataclass
