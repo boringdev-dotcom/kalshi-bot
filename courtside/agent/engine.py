@@ -1234,22 +1234,27 @@ class Engine:
             if self.settings["trading_mode"] == "live" and game.simulated:
                 continue
 
-            # Live NBA games with Apollo v2: run the high-conviction Q4 Apollo v2 + GPT-5.6 Sol Autopilot
+            # Live NBA games with Apollo v2: high-conviction Q1-Q4 Autopilot + Sharp Consensus + GPT-5.6 Sol
             if not game.simulated and game.ml_pred is not None:
                 found = find_apollo_entries(game)
                 if found is None:
-                    self._confirm_entry.pop((game.id, "game"), None)
+                    for seg_k in ("game", "q1", "q2", "q3", "q4"):
+                        self._confirm_entry.pop((game.id, seg_k), None)
                     continue
                 if isinstance(found, Skip):
-                    self._confirm_entry.pop((game.id, "game"), None)
+                    for seg_k in ("game", "q1", "q2", "q3", "q4"):
+                        self._confirm_entry.pop((game.id, seg_k), None)
                     self._skip(game, found)
                     continue
-                # Filter out buckets already held, on cooldown, under review, or recently vetoed
+                # Filter out buckets already held, on cooldown, under review, or recently vetoed;
+                # also never open a Q4 quarter total if we already hold a Q4 full-game total (correlated!).
                 eligible = []
                 for c in found:
                     bucket = (game.id, c.rung.segment)
                     rkey = f"{game.id}:{c.rung.segment}"
                     if bucket in held_buckets or bucket in self._bucket_cooldown:
+                        continue
+                    if c.rung.segment == "q4" and (game.id, "game") in held_buckets:
                         continue
                     if c.rung.segment == "game" and game.id in self._cooldown:
                         continue
@@ -1257,7 +1262,6 @@ class Engine:
                         continue
                     eligible.append(c)
                 if not eligible:
-                    self._confirm_entry.pop((game.id, "game"), None)
                     continue
                 # 2-tick (~4s) lag confirmation: edge & score must stay stable across ticks before ordering.
                 top = eligible[0]
@@ -1327,7 +1331,8 @@ class Engine:
         acct = self.account()
         equity = float(acct.get("equity") or acct.get("cash") or 0.0)
         max_stake = float(self.settings["max_stake_per_trade"])
-        stake = apollo_auto_stake(equity, cand.price, cand.edge * 100.0, max_stake)
+        is_qtr = cand.rung.segment != "game"
+        stake = apollo_auto_stake(equity, cand.price, cand.edge * 100.0, max_stake, is_quarter=is_qtr)
         if self.book != "live":
             stake = min(stake, float(acct.get("cash") or 0.0))
         if stake <= 0:

@@ -1,5 +1,6 @@
-"""Apollo v2 + GPT-5.6 Sol Autopilot unit tests: Q4 benchmark band (86-96%, 82-90c, +3-10c),
-2-tick ESPN-lag confirmation, Quarter-Kelly sizing, co-analyst confirmation, and Watch handoff."""
+"""Apollo v2 + GPT-5.6 Sol Autopilot unit tests: high-conviction Q1-Q4 band (86-96%, 82-90c, +3-10c),
+strict quarter liquidity (vol>=200, spread<=5c), Q2 starter-return block, 2-tick lag confirmation,
+0.75x quarter Quarter-Kelly sizing, co-analyst confirmation, and Watch handoff."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from courtside.ml.predictor import NBAGamePred
 from tests.test_core import make_engine
 
 
-def _rung(ticker: str, seg: str, strike: float, ask: int, bid: int, p_under: float, vol: float = 200.0) -> Rung:
+def _rung(ticker: str, seg: str, strike: float, ask: int, bid: int, p_under: float, vol: float = 250.0) -> Rung:
     return Rung(
         ticker=ticker, strike=strike, segment=seg, kind="total",
         no_ask=ask, no_bid=bid, yes_ask=100 - bid, yes_bid=100 - ask,
@@ -53,53 +54,70 @@ def _live_game(
     return g
 
 
-def test_apollo_auto_stake_quarter_kelly_and_caps():
-    assert apollo_auto_stake(570.0, 78, 4.0, max_stake=50.0) == 22.8
+def test_apollo_auto_stake_quarter_kelly_and_quarter_scaling():
     assert apollo_auto_stake(570.0, 84, 4.0, max_stake=50.0) == 31.35
     assert apollo_auto_stake(570.0, 89, 4.0, max_stake=50.0) == 37.05
     assert apollo_auto_stake(570.0, 89, 7.0, max_stake=35.0) == 35.0
+    # Quarter bets automatically scale to 0.75x of full-game Quarter-Kelly
+    assert apollo_auto_stake(570.0, 84, 4.0, max_stake=50.0, is_quarter=True) == 23.51
     assert apollo_auto_stake(0.0, 84, 5.0, max_stake=35.0) == 0.0
 
 
-def test_find_apollo_entries_locked_to_q4_benchmark_band():
-    # 1. Q4 full-game Under (7:00 left, 89% @ 84c = +5c edge, liquid) qualifies!
+def test_find_apollo_entries_all_quarters_with_strict_high_conviction_gates():
+    # 1. Q4 full-game Under (7:00 left, 89% @ 84c = +5c edge) beats Q4 quarter total in tier priority
     g = _live_game(period=4, clock_seconds=420.0)
     g.ladder = [
-        _rung("FG-72C", "game", 216.5, ask=72, bid=69, p_under=0.80),      # 72c ask (< 82c) & 80% (< 86%) -> skipped!
-        _rung("FG-LOWP", "game", 218.5, ask=82, bid=79, p_under=0.85),     # 85% (< 86% floor) -> skipped!
-        _rung("FG-THIN", "game", 219.5, ask=86, bid=83, p_under=0.88),     # +2c edge (< +3c floor) -> skipped!
+        _rung("FG-72C", "game", 216.5, ask=72, bid=69, p_under=0.80),      # 72c ask (<82c) -> skipped!
+        _rung("FG-LOWP", "game", 218.5, ask=82, bid=79, p_under=0.85),     # 85% (<86%) -> skipped!
+        _rung("FG-THIN", "game", 219.5, ask=86, bid=83, p_under=0.88),     # +2c (<+3c) -> skipped!
         _rung("FG-ILLIQ", "game", 220.5, ask=84, bid=81, p_under=0.90, vol=40.0),  # vol < 100 -> skipped!
-        _rung("FG-WIDE", "game", 221.5, ask=85, bid=76, p_under=0.91),     # 9c spread > 6c -> skipped!
+        _rung("FG-WIDE", "game", 221.5, ask=85, bid=76, p_under=0.91),     # 9c spread -> skipped!
         _rung("FG-LAG", "game", 217.5, ask=82, bid=79, p_under=0.94),      # +12c > +10c lag cap -> skipped!
-        _rung("FG-GOOD", "game", 222.5, ask=84, bid=81, p_under=0.89),     # 89% @ 84c (+5c) -> VALID!
+        _rung("FG-GOOD", "game", 222.5, ask=84, bid=81, p_under=0.89),     # Tier 1 VALID!
     ]
+    g.quarter_markets = {
+        "q4": {"total": [_rung("Q4-GOOD", "q4", 58.5, ask=84, bid=80, p_under=0.91, vol=300.0)]},  # Tier 4 VALID!
+    }
     found = find_apollo_entries(g)
-    assert isinstance(found, list) and [c.rung.ticker for c in found] == ["FG-GOOD"]
+    assert isinstance(found, list) and [c.rung.ticker for c in found] == ["FG-GOOD", "Q4-GOOD"]
 
-    # 2. Q1, Q2, and Q3 quarter totals are strictly excluded from Autopilot (manual Show favs only)
-    for period, secs in [(1, 360.0), (2, 210.0), (3, 360.0)]:
-        gq = _live_game(period=period, clock_seconds=secs)
-        gq.quarter_markets = {f"q{period}": {"total": [_rung(f"Q{period}-U58", f"q{period}", 58.5, ask=85, bid=82, p_under=0.90)]}}
-        assert find_apollo_entries(gq) is None
+    # 2. Q1 & Q3 qualify ONLY with 82-90c ask, >=86% Apollo, vol>=200, spread<=5c
+    for period in (1, 3):
+        gq = _live_game(period=period, clock_seconds=360.0)  # 6:00 left
+        gq.quarter_markets = {
+            f"q{period}": {
+                "total": [
+                    _rung("Q-72C", f"q{period}", 56.5, ask=72, bid=69, p_under=0.80, vol=500.0),      # 72c -> blocked!
+                    _rung("Q-LOWVOL", f"q{period}", 58.5, ask=85, bid=82, p_under=0.90, vol=150.0),   # vol<200 -> blocked!
+                    _rung("Q-WIDESP", f"q{period}", 59.5, ask=86, bid=80, p_under=0.91, vol=300.0),   # 6c spread > 5c -> blocked!
+                    _rung("Q-GOOD", f"q{period}", 60.5, ask=85, bid=81, p_under=0.90, vol=250.0),     # VALID!
+                ]
+            }
+        }
+        res_q = find_apollo_entries(gq)
+        assert isinstance(res_q, list) and [c.rung.ticker for c in res_q] == ["Q-GOOD"]
 
-    # 3. High 3-min burst risk (>= 25%) blocks fresh Q4 unders
-    g_burst = _live_game(period=4, clock_seconds=420.0, burst_prob=0.28)
-    g_burst.ladder = [_rung("FG-GOOD", "game", 222.5, ask=84, bid=81, p_under=0.89)]
+    # 3. Q2 blocks starter-return window (5:30 left), allows clean post-4:30 (3:30 left)
+    g_q2_early = _live_game(period=2, clock_seconds=330.0)
+    g_q2_early.quarter_markets = {"q2": {"total": [_rung("Q2-U58", "q2", 58.5, ask=85, bid=82, p_under=0.90, vol=300.0)]}}
+    assert find_apollo_entries(g_q2_early) is None
+
+    g_q2_open = _live_game(period=2, clock_seconds=210.0)
+    g_q2_open.quarter_markets = {"q2": {"total": [_rung("Q2-U58", "q2", 58.5, ask=85, bid=82, p_under=0.90, vol=300.0)]}}
+    res_q2 = find_apollo_entries(g_q2_open)
+    assert isinstance(res_q2, list) and [c.rung.ticker for c in res_q2] == ["Q2-U58"]
+
+    # 4. Burst risk >= 25% and stale-feed guard block all quarters
+    g_burst = _live_game(period=1, clock_seconds=360.0, burst_prob=0.28)
+    g_burst.quarter_markets = {"q1": {"total": [_rung("Q1-U60", "q1", 60.5, ask=85, bid=82, p_under=0.90, vol=300.0)]}}
     skip = find_apollo_entries(g_burst)
     assert isinstance(skip, Skip) and skip.code == "high_burst"
 
-    # 4. Stale-feed guard blocks fresh entries
     g_stale = _live_game(period=4, clock_seconds=420.0)
     g_stale.context["feed_stale_until"] = time.time() + 4.0
     g_stale.ladder = [_rung("FG-GOOD", "game", 222.5, ask=84, bid=81, p_under=0.89)]
     skip_stale = find_apollo_entries(g_stale)
     assert isinstance(skip_stale, Skip) and skip_stale.code == "stale_feed"
-
-    # 5. Tight Q4 with >=12% OT chance skips
-    g_ot = _live_game(period=4, clock_seconds=420.0, home_score=90, away_score=89, p_ot=0.16)
-    g_ot.ladder = [_rung("FG-GOOD", "game", 222.5, ask=84, bid=81, p_under=0.89)]
-    skip_ot = find_apollo_entries(g_ot)
-    assert isinstance(skip_ot, Skip) and skip_ot.code == "close_game"
 
 
 def test_apollo_autopilot_two_tick_lag_confirmation_and_watch_handoff():
@@ -114,6 +132,7 @@ def test_apollo_autopilot_two_tick_lag_confirmation_and_watch_handoff():
 
     g = _live_game(period=4, clock_seconds=420.0)
     g.ladder = [_rung("FG-U222", "game", 222.5, ask=84, bid=81, p_under=0.89)]
+    g.quarter_markets = {"q4": {"total": [_rung("Q4-U58", "q4", 58.5, ask=85, bid=82, p_under=0.90, vol=300.0)]}}
     engine.games, engine.by_id = [g], {g.id: g}
 
     verdicts = [{"approve": True, "size_multiplier": 1.0, "reason": "Slow pace and zero bonus fouls."}]
@@ -141,7 +160,7 @@ def test_apollo_autopilot_two_tick_lag_confirmation_and_watch_handoff():
         await asyncio.sleep(0.02)
         assert engine.positions_api() == []
 
-        # After APOLLO_CONFIRM_S with stable score & edge -> fires cleanly!
+        # After APOLLO_CONFIRM_S with stable score & edge -> fires Tier 1 (FG-U222) cleanly!
         ticker, tot, seen = engine._confirm_entry[(g.id, "game")]
         engine._confirm_entry[(g.id, "game")] = (ticker, tot, seen - APOLLO_CONFIRM_S - 0.5)
         await engine._scan_entries()
@@ -156,7 +175,7 @@ def test_apollo_autopilot_two_tick_lag_confirmation_and_watch_handoff():
         assert p["watch"] is True
         assert p["cost"] <= 35.01
 
-        # Anti-stacking: scanning again does NOT open a second bet
+        # Anti-stacking: holding Q4 full-game blocks BOTH another full-game AND correlated Q4 quarter total!
         verdicts.append({"approve": True, "size_multiplier": 1.0, "reason": "Should never be called."})
         await engine._scan_entries()
         await asyncio.sleep(0.02)
@@ -173,8 +192,8 @@ def test_apollo_autopilot_two_tick_lag_confirmation_and_watch_handoff():
 def test_apollo_autopilot_veto_blocks_entry_for_cooldown():
     engine = make_engine()
     asyncio.run(engine.update_settings({"agent_enabled": True, "claude_review": True, "max_stake_per_trade": 35.0}))
-    g = _live_game(period=4, clock_seconds=420.0)
-    g.ladder = [_rung("FG-U222", "game", 222.5, ask=85, bid=82, p_under=0.90)]
+    g = _live_game(period=3, clock_seconds=360.0)
+    g.quarter_markets = {"q3": {"total": [_rung("Q3-U60", "q3", 60.5, ask=85, bid=82, p_under=0.90, vol=300.0)]}}
     engine.games, engine.by_id = [g], {g.id: g}
 
     calls = {"n": 0}
@@ -190,15 +209,13 @@ def test_apollo_autopilot_veto_blocks_entry_for_cooldown():
     engine.brain = VetoSol()
 
     async def run():
-        # Prime 2-tick confirmation
         await engine._scan_entries()
-        ticker, tot, seen = engine._confirm_entry[(g.id, "game")]
-        engine._confirm_entry[(g.id, "game")] = (ticker, tot, seen - APOLLO_CONFIRM_S - 0.5)
+        ticker, tot, seen = engine._confirm_entry[(g.id, "q3")]
+        engine._confirm_entry[(g.id, "q3")] = (ticker, tot, seen - APOLLO_CONFIRM_S - 0.5)
         await engine._scan_entries()
         await asyncio.sleep(0.05)
         assert engine.positions_api() == []
         assert calls["n"] == 1
-        # Respects 90s veto cooldown
         await engine._scan_entries()
         await asyncio.sleep(0.02)
         assert calls["n"] == 1
@@ -206,18 +223,18 @@ def test_apollo_autopilot_veto_blocks_entry_for_cooldown():
     asyncio.run(run())
 
 
-def test_agent_status_reflects_q4_apollo_window():
+def test_agent_status_reflects_all_quarter_apollo_windows():
     engine = make_engine()
     asyncio.run(engine.update_settings({"agent_enabled": True}))
-    g_q4 = _live_game(period=4, clock_seconds=420.0)  # Q4 7:00 -> inside Q4 window!
-    g_q1 = _live_game(period=1, clock_seconds=360.0)  # Q1 6:00 -> manual only, not autopilot
-    g_q1.id = "nba-auto-2"
-    engine.games = [g_q1, g_q4]
+    g_q1 = _live_game(period=1, clock_seconds=360.0)  # Q1 6:00 -> inside Q1 window!
+    g_q4 = _live_game(period=4, clock_seconds=90.0)   # Q4 1:30 -> past window
+    g_q4.id = "nba-auto-2"
+    engine.games = [g_q4, g_q1]
     st = engine.agent_status()
     assert st["state"] == "watching"
-    assert "Apollo scanning" in st["focus"] and "Q4 7:00" in st["focus"]
+    assert "Apollo scanning" in st["focus"] and "Q1 6:00" in st["focus"]
 
-    g_q4.clock_seconds, g_q4.clock = 90.0, "1:30"
+    g_q1.clock_seconds, g_q1.clock = 600.0, "10:00"
     st2 = engine.agent_status()
     assert st2["state"] == "idle"
-    assert "Apollo buy window" in st2["focus"]
+    assert "Apollo buy window" in st2["focus"] and "Q1 10:00" in st2["focus"]

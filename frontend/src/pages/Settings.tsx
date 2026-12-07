@@ -290,9 +290,9 @@ export default function Settings() {
             <Card className="px-5">
               <div className="flex items-center gap-4 border-b border-hair py-4">
                 <div className="min-w-0 flex-1">
-                  <div className="text-sm font-medium text-white">Apollo v2 Autopilot (Q4 benchmark mode)</div>
+                  <div className="text-sm font-medium text-white">Apollo v2 Autopilot (All quarters)</div>
                   <div className="hint mt-0.5">
-                    Full-game Q4 unders only (10:00–5:00 left, 86–96% Apollo, 82–90¢ ask, +3¢ to +10¢ edge, 2-tick lag check, burst risk &lt;25%). Quarter totals stay manual via Show favs.
+                    High-conviction Q4 full-game + Q1, Q3, and post-4:30 Q2 unders (86–96% Apollo, 82–90¢ ask, +3¢ to +10¢ edge, Sharp Consensus anchor, 2-tick lag check, burst &lt;25%, 10s Watch walk-down exits).
                   </div>
                 </div>
                 <Toggle
