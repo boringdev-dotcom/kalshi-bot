@@ -29,7 +29,7 @@ from ..history import adjusted_history
 from ..kalshi.client import DUST, LOCATION_STEPS, KalshiClient, KalshiError
 from ..kalshi.sync import SYNC_EVERY_S, outside_sales
 from ..model.quarters import implied_margin, implied_quarter_total
-from ..model.totals import refresh_game
+from ..model.totals import implied_total, refresh_game
 from .learner import Learner
 from .memory import MemoryStore, situation_tags
 from .observer import QuarterObserver
@@ -128,6 +128,7 @@ class Engine:
         self._location_expires: Optional[datetime] = None
         self._last_state_sig = ""
         self._last_equity_at = 0.0
+        self._last_kalshi_snap = -1e9
         self._limit_noted = ""
         self._void_orphans()
 
@@ -136,7 +137,7 @@ class Engine:
         self.games, self.by_id = [], {}
         if self.settings["data_source"] == "sim":
             return SimFeed(observer=self._record_timeline)
-        return LiveFeed(self.cfg, self.kalshi)
+        return LiveFeed(self.cfg, self.kalshi, db=self.db)
 
     def _void_orphans(self) -> None:
         """Simulated games do not survive a restart or reset; void positions left on them."""
@@ -212,6 +213,8 @@ class Engine:
         self._publish_state_if_changed()
         if now - self._last_equity_at > 60:
             self._snapshot_equity()
+        if now - self._last_kalshi_snap >= 30.0:
+            self._log_kalshi_snapshots(now)
 
     def _record_timeline(self, game: Game) -> None:
         if game.state == "pre":
@@ -666,9 +669,56 @@ class Engine:
             raise TradeError(f"The ask moved to {ask}c, above your {limit}c limit.")
         return contracts, ask, kalshi_fee(contracts, ask)
 
-    async def _sell(self, row: dict[str, Any], rung: Optional[Rung], limit: Optional[int]) -> tuple[float, float, float]:
+    def _log_kalshi_snapshots(self, now: float) -> None:
+        """Record real live Kalshi + Sharp Consensus + Apollo v2 snapshots every 30s for real-market eval."""
+        self._last_kalshi_snap = now
+        ts = now_iso()
+        for g in self.games:
+            if g.simulated or g.state != "live" or not g.ladder:
+                continue
+            ctx = g.context or {}
+            k_imp = implied_total(g.ladder)
+            best_u = None
+            for r in g.ladder:
+                if r.no_ask is None or not (75 <= r.no_ask <= 92) or r.p_under is None:
+                    continue
+                edge = r.p_under - r.no_ask / 100.0
+                if best_u is None or (edge, r.volume) > (best_u[0], best_u[1].volume):
+                    best_u = (edge, r)
+            try:
+                self.db.insert("kalshi_snapshots", {
+                    "ts": ts,
+                    "game_id": g.id,
+                    "game_label": g.label,
+                    "period": g.period,
+                    "clock": g.clock,
+                    "score_total": g.total,
+                    "margin": g.margin,
+                    "pregame_total": g.pregame_total,
+                    "sharp_line": ctx.get("sharp_line"),
+                    "sharp_books": int(ctx.get("sharp_books") or 0),
+                    "apollo_raw_mean": ctx.get("apollo_raw_mean"),
+                    "proj_mean": round(g.projection.mean, 2) if g.projection else None,
+                    "proj_sd": round(g.projection.sd, 2) if g.projection else None,
+                    "p_ot": round(g.projection.p_ot, 4) if g.projection else None,
+                    "burst_prob": ctx.get("ml_burst_prob"),
+                    "kalshi_implied": k_imp,
+                    "best_under_strike": best_u[1].strike if best_u else None,
+                    "best_under_ask": best_u[1].no_ask if best_u else None,
+                    "best_under_bid": best_u[1].no_bid if best_u else None,
+                    "best_under_p": round(best_u[1].p_under, 4) if best_u else None,
+                    "best_under_edge": round(best_u[0], 4) if best_u else None,
+                    "best_under_vol": round(best_u[1].volume, 1) if best_u else None,
+                })
+            except Exception:
+                pass
+
+    async def _sell(
+        self, row: dict[str, Any], rung: Optional[Rung], limit: Optional[int], *, urgent_exit: bool = False
+    ) -> tuple[float, float, float]:
         """Returns (contracts sold, average price in cents, fees). Live sales walk down the bids to
-        `sell_floor` and go back for any left; whatever still did not sell stays open."""
+        `sell_floor`; on thin/collapsing Watch/risk exits (`urgent_exit=True`, no explicit limit) if
+        bids evaporate mid-flight, steps down once to a wider protective floor (`-30%`, never below 5c)."""
         bid = rung.bid(row["side"]) if rung else None
         if bid is None:
             raise TradeError("No bid to sell into right now.")
@@ -678,10 +728,29 @@ class Engine:
                 fill = await self.kalshi.fill_order(row["ticker"], row["side"], "sell", row["contracts"], floor)
             except KalshiError as exc:
                 raise TradeError(str(exc)) from exc
-            if fill["filled"] <= 0:
+            filled = float(fill["filled"] or 0.0)
+            avg_px = float(fill["price"] or 0.0)
+            fees = float(fill["fees"] or 0.0)
+            rem = float(row["contracts"]) - filled
+            # Thin-book Watch rescue: only on automated risk/stop exits (or 0-fill), never double-fill manual partials.
+            if limit is None and (urgent_exit or filled <= 0) and rem > DUST and bid >= 12:
+                rescue_floor = max(5, min(floor - 3, int(round(bid * 0.70))))
+                if rescue_floor < floor:
+                    try:
+                        fill2 = await self.kalshi.fill_order(row["ticker"], row["side"], "sell", rem, rescue_floor)
+                    except KalshiError:
+                        fill2 = {"filled": 0.0, "price": 0.0, "fees": 0.0}
+                    f2 = float(fill2.get("filled") or 0.0)
+                    if f2 > 0:
+                        p2 = float(fill2.get("price") or 0.0)
+                        avg_px = (filled * avg_px + f2 * p2) / (filled + f2)
+                        filled += f2
+                        fees += float(fill2.get("fees") or 0.0)
+                        floor = rescue_floor
+            if filled <= 0:
                 raise TradeError(f"Nobody on Kalshi was buying at {floor}c or more, so nothing sold. All {row['contracts']:g} contracts are still yours.")
-            px = round(fill["price"], 2)
-            return fill["filled"], px, fill["fees"] or kalshi_fee(fill["filled"], px)
+            px = round(avg_px, 2)
+            return filled, px, fees or kalshi_fee(filled, px)
         price = bid if limit is None else limit
         return row["contracts"], price, kalshi_fee(row["contracts"], price)
 
@@ -773,7 +842,7 @@ class Engine:
             raise TradeError("That position is not open.")
         game = self.by_id.get(row["game_id"])
         rung = game.rung(row["ticker"]) if game else None
-        filled, price, fees = await self._sell(row, rung, limit)
+        filled, price, fees = await self._sell(row, rung, limit, urgent_exit=reason in ("risk_exit", "stop_loss"))
         keep = round(row["contracts"] - filled, 2)
         if keep > DUST:
             row = self._split(row, filled)  # partly sold: the rest stays open (and watched, if it was)

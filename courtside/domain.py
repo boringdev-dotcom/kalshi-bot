@@ -61,6 +61,10 @@ class FanDuelOdds:
     live: bool = False
     source: str = "fanduel"
     updated_at: str = field(default_factory=now_iso)
+    books_count: int = 1
+    sharp_books: list[str] = field(default_factory=list)
+    fair_total: Optional[float] = None
+    fetched_mono: float = 0.0
 
 
 @dataclass

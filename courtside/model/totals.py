@@ -24,7 +24,8 @@ the learner corrects for where they are off by tracking realised outcomes.
 from __future__ import annotations
 
 import math
-from typing import Optional
+import time
+from typing import Any, Optional
 
 from ..domain import REG_SECONDS, Game, Projection, Risk, Rung
 
@@ -234,11 +235,26 @@ def implied_total(ladder: list[Rung]) -> Optional[float]:
     return None
 
 
-ML_MARKET_BLEND = 0.35  # gentler blend toward live sportsbook when trained ML pattern model is active
+ML_MARKET_BLEND = 0.60        # single live sharp book anchor when ML model is active
+ML_SHARP_CONSENSUS_BLEND = 0.72  # 2+ sharp books (Pinnacle/FanDuel/DK/MGM) de-vigged consensus anchor
+SHARP_FRESH_MAX_S = 75.0      # ignore live sportsbook lines older than 75s (avoid stale shifts)
+
+
+def live_sharp_line(game: Game) -> tuple[Optional[float], int]:
+    """(fair_total, books_count) if `game.fanduel` holds a fresh live sportsbook total, else (None, 0)."""
+    fd = game.fanduel
+    if not fd or not fd.live:
+        return None, 0
+    line = fd.fair_total if fd.fair_total is not None else fd.total_line
+    if line is None:
+        return None, 0
+    if fd.fetched_mono > 0.0 and (time.monotonic() - fd.fetched_mono) > SHARP_FRESH_MAX_S:
+        return None, 0
+    return float(line), max(1, int(getattr(fd, "books_count", 1) or 1))
 
 
 def ml_distribution(game: Game, pred: Any) -> TotalDist:
-    """Build `TotalDist` from the trained NBA pattern ensemble (LightGBM + PBP Sequence Net)."""
+    """Build `TotalDist` from Apollo v2 (LightGBM + Sequence Net), anchored to fresh live sharp consensus."""
     reg_mu = game.total + pred.reg_rem_mean
     reg_sd = pred.reg_rem_sd
     p_ot = pred.p_ot
@@ -254,9 +270,16 @@ def ml_distribution(game: Game, pred: Any) -> TotalDist:
         float(game.total),
         pace,
     )
-    line = game.fanduel.total_line if (game.fanduel and game.fanduel.live) else None
-    if line is not None and game.seconds_remaining > 0:
-        dist = dist.shifted(ML_MARKET_BLEND * (line - dist.mean))
+    raw_mean = dist.mean
+    sharp_line, n_books = live_sharp_line(game)
+    if sharp_line is not None and game.seconds_remaining > 0:
+        blend = ML_SHARP_CONSENSUS_BLEND if n_books >= 2 else ML_MARKET_BLEND
+        dist = dist.shifted(blend * (sharp_line - dist.mean))
+    if game.context is not None:
+        game.context["apollo_raw_mean"] = round(raw_mean, 1)
+        if sharp_line is not None:
+            game.context["sharp_line"] = round(sharp_line, 1)
+            game.context["sharp_books"] = n_books
     return dist
 
 

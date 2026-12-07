@@ -249,6 +249,43 @@ CREATE TABLE IF NOT EXISTS favs_log (
 );
 CREATE INDEX IF NOT EXISTS idx_favs_log_game ON favs_log(game_id, outcome);
 CREATE INDEX IF NOT EXISTS idx_favs_log_ts ON favs_log(ts);
+
+-- Persisted pregame closing lines so server restarts/deploys never wipe pregame_total or spread.
+CREATE TABLE IF NOT EXISTS game_lines (
+  game_id TEXT PRIMARY KEY,
+  pregame_total REAL,
+  pregame_spread REAL,
+  source TEXT,
+  updated_at TEXT NOT NULL
+);
+
+-- Real live Kalshi + Sharp Consensus + Apollo v2 snapshots (every 30s) for real-market benchmarking.
+CREATE TABLE IF NOT EXISTS kalshi_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  game_id TEXT NOT NULL,
+  game_label TEXT NOT NULL,
+  period INTEGER,
+  clock TEXT,
+  score_total INTEGER,
+  margin INTEGER,
+  pregame_total REAL,
+  sharp_line REAL,
+  sharp_books INTEGER DEFAULT 0,
+  apollo_raw_mean REAL,
+  proj_mean REAL,
+  proj_sd REAL,
+  p_ot REAL,
+  burst_prob REAL,
+  kalshi_implied REAL,
+  best_under_strike REAL,
+  best_under_ask INTEGER,
+  best_under_bid INTEGER,
+  best_under_p REAL,
+  best_under_edge REAL,
+  best_under_vol REAL
+);
+CREATE INDEX IF NOT EXISTS idx_kalshi_snap_game ON kalshi_snapshots(game_id, ts);
 """
 
 # Columns added after a database may already exist: (table, column, definition).

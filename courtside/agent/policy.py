@@ -270,10 +270,23 @@ def find_apollo_entries(
         )
 
     drivers = [d["text"] for d in (ctx.get("ml_drivers") or [])[:3] if isinstance(d, dict) and d.get("text")]
+    sharp_line = ctx.get("sharp_line")
+    sharp_books = int(ctx.get("sharp_books") or 0)
+    apollo_raw_mean = ctx.get("apollo_raw_mean")
     ref, ref_src = reference_line(game)
     proj_mean = game.projection.mean if game.projection else (game.total + pred.reg_rem_mean + pred.p_ot * pred.ot_mean)
-    ref_val = ref if ref is not None else proj_mean
-    ref_label = ref_src or "Apollo v2"
+    ref_val = float(sharp_line) if sharp_line is not None else (ref if ref is not None else proj_mean)
+    ref_label = f"Sharp consensus ({sharp_books} books)" if sharp_line is not None and sharp_books >= 2 else (ref_src or "Apollo v2")
+
+    # Cross-market sanity check: if live sharp sportsbooks sit >=2.5 pts HIGHER than our projection,
+    # sharp books see late scoring/injury danger we don't — never fight them on an Under!
+    if sharp_line is not None and (float(sharp_line) - proj_mean) >= 2.5:
+        return Skip(
+            "sharp_conflict",
+            f"Pass on {game.label}: sharp books higher ({float(sharp_line):.1f} vs {proj_mean:.1f})",
+            f"Live sharp sportsbooks ({sharp_books} books) sit at {float(sharp_line):.1f}, well above our {proj_mean:.1f} projection. Not fighting sharp books on a Q4 under.",
+            {"clock": f"Q4 {game.clock}", "sharp_line": float(sharp_line), "proj": round(proj_mean, 1)},
+        )
 
     out: list[Candidate] = []
     for r in game.ladder:
@@ -314,6 +327,9 @@ def find_apollo_entries(
                     "margin": game.margin,
                     "line": round(ref_val, 1),
                     "line_source": ref_label,
+                    "sharp_line": sharp_line,
+                    "sharp_books": sharp_books,
+                    "apollo_raw_mean": apollo_raw_mean,
                     "projection": round(proj_mean, 1),
                     "buffer": round(buffer, 1),
                     "p_ot": round(p_ot, 3),

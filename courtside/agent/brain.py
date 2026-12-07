@@ -818,6 +818,9 @@ class Brain:
                     bits.append(f"Apollo v2 projects {proj_mean:.1f} pts ({cushion:+.1f} cushion)")
                 else:
                     bits.append(f"Apollo v2 projects {proj_mean:.1f} pts")
+                if not where.startswith("Q") and ctx.get("sharp_line") is not None:
+                    sb = int(ctx.get("sharp_books") or 1)
+                    bits.append(f"Sharp line {float(ctx['sharp_line']):.1f} ({sb} {'book' if sb == 1 else 'books'})")
                 if side == "under" and burst is not None:
                     bits.append(f"{burst:.0%} burst risk")
                 elif not where.startswith("Q") and side == "under":

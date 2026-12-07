@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ..config import Config
+from ..db import DB
 from ..domain import FanDuelOdds, Game, Rung, Team, now_iso
 from ..kalshi.client import NBA_SPREAD_SERIES, KalshiClient, cents, quarter_series
 from ..model.totals import implied_total
@@ -76,10 +77,47 @@ def _ticker_date(start_iso: str) -> str:
     return dt.strftime("%y%b%d").upper()
 
 
+SHARP_BOOK_WEIGHTS: dict[str, float] = {
+    "pinnacle": 2.0,
+    "fanduel": 1.0,
+    "draftkings": 1.0,
+    "betmgm": 0.75,
+}
+SHARP_BOOKMAKERS_PARAM = ",".join(SHARP_BOOK_WEIGHTS.keys())
+
+
+def _american_to_prob(price: int) -> float:
+    """Convert American odds (e.g. -110, +105) to raw implied probability."""
+    if price < 0:
+        return (-price) / (-price + 100.0)
+    return 100.0 / (price + 100.0)
+
+
+def devig_total_line(point: float, over_price: Optional[int], under_price: Optional[int]) -> float:
+    """Adjust a sportsbook total line for asymmetric juice (de-vigged fair mean).
+
+    At -110/-110 the shift is 0.0. At -125/+105 (p_over ≈ 0.531), fair mean sits ~+0.5 pts higher.
+    """
+    if not over_price or not under_price:
+        return point
+    try:
+        po = _american_to_prob(int(over_price))
+        pu = _american_to_prob(int(under_price))
+    except (ValueError, ZeroDivisionError):
+        return point
+    tot = po + pu
+    if tot <= 0:
+        return point
+    fair_p_over = po / tot
+    shift = max(-2.5, min(2.5, (fair_p_over - 0.5) * 16.0))
+    return round(point + shift, 2)
+
+
 class LiveFeed:
-    def __init__(self, cfg: Config, kalshi: KalshiClient):
+    def __init__(self, cfg: Config, kalshi: KalshiClient, db: Optional[DB] = None):
         self.cfg = cfg
         self.kalshi = kalshi
+        self.db = db
         self.games: dict[str, Game] = {}
         self.locations: dict[str, tuple[str, str]] = {}  # game id -> (away city, home city)
         self.status = {
@@ -127,10 +165,11 @@ class LiveFeed:
         await self._refresh_quarter_markets(now, any_live)
         await self._refresh_patterns(now)
         if self.cfg.has_odds and now >= self._next["fanduel"]:
-            # The Odds API bills one credit per market per request, so be frugal:
-            # the full board hourly while idle, totals only while games are live,
-            # and fast only once a game is deep enough for the Q4 play to matter.
-            self._next["fanduel"] = now + (20 if late else 180 if any_live else 3600)
+            # The Odds API bills 1 credit per <=10 bookmakers per market, so 4-book sharp consensus
+            # (pinnacle, fanduel, draftkings, betmgm) costs the same 1 credit as FanDuel alone!
+            low_credits = getattr(self, "_odds_remaining", 999) < 150
+            live_wait = 90 if low_credits else (20 if late else 45)
+            self._next["fanduel"] = now + (live_wait if any_live else 3600)
             self._odds_markets = "totals" if any_live else "totals,spreads,h2h"
             await self._guard("fanduel", self._refresh_fanduel)
 
@@ -173,6 +212,7 @@ class LiveFeed:
                     away=self._team(sides["away"]),
                     start_time=ev.get("date", now_iso()),
                 )
+                self._hydrate_saved_line(game)
                 self.games[gid] = game
                 self.locations[gid] = (
                     sides["away"]["team"].get("location", ""),
@@ -206,12 +246,14 @@ class LiveFeed:
 
             odds = (comp.get("odds") or [None])[0]
             if odds and odds.get("overUnder"):
-                if game.pregame_total is None:
-                    game.pregame_total = float(odds["overUnder"])
-                spread = odds.get("spread")
+                ou = float(odds["overUnder"])
+                sp = float(odds["spread"]) if odds.get("spread") is not None else None
+                if game.pregame_total is None or new_state == "pre":
+                    game.pregame_total = ou
+                    self._save_pregame_line(gid, ou, sp, "espn_sb")
                 self._espn_lines[gid] = FanDuelOdds(
-                    total_line=float(odds["overUnder"]),
-                    spread=float(spread) if spread is not None else None,
+                    total_line=ou,
+                    spread=sp,
                     live=False,
                     source="espn",
                 )
@@ -286,14 +328,74 @@ class LiveFeed:
         if due:
             await asyncio.gather(*(self._load_patterns(g) for g in due[:8]))
 
+    def _hydrate_saved_line(self, game: Game) -> None:
+        if self.db is None:
+            return
+        try:
+            row = self.db.one("SELECT pregame_total, pregame_spread FROM game_lines WHERE game_id=?", [game.id])
+        except Exception:
+            return
+        if not row:
+            return
+        if row["pregame_total"] is not None and game.pregame_total is None:
+            game.pregame_total = float(row["pregame_total"])
+        if row["pregame_total"] is not None and game.id not in self._espn_lines:
+            self._espn_lines[game.id] = FanDuelOdds(
+                total_line=float(row["pregame_total"]),
+                spread=float(row["pregame_spread"]) if row["pregame_spread"] is not None else None,
+                live=False,
+                source="espn",
+            )
+
+    def _save_pregame_line(self, game_id: str, total: float, spread: Optional[float], source: str) -> None:
+        if self.db is None:
+            return
+        try:
+            self.db.execute(
+                "INSERT INTO game_lines(game_id, pregame_total, pregame_spread, source, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(game_id) DO UPDATE SET "
+                "pregame_total=COALESCE(excluded.pregame_total, game_lines.pregame_total), "
+                "pregame_spread=COALESCE(excluded.pregame_spread, game_lines.pregame_spread), "
+                "source=excluded.source, updated_at=excluded.updated_at",
+                [game_id, float(total), float(spread) if spread is not None else None, source, now_iso()],
+            )
+        except Exception:
+            pass
+
     async def _load_patterns(self, game: Game) -> None:
         try:
             resp = await self._http.get(ESPN_SUMMARY, params={"event": game.id.removeprefix("nba-")}, timeout=6.0)
             resp.raise_for_status()
-            snap = parse_espn(resp.json(), ABBR_FIX)
+            payload = resp.json()
+            # Always recover closing pregame total & spread from ESPN pickcenter (survives live tip-off & deploys!)
+            pc = payload.get("pickcenter") or []
+            if pc and isinstance(pc[0], dict) and pc[0].get("overUnder") is not None:
+                try:
+                    ou = float(pc[0]["overUnder"])
+                    sp = float(pc[0]["spread"]) if pc[0].get("spread") is not None else None
+                except (TypeError, ValueError):
+                    ou, sp = None, None
+                if ou is not None:
+                    if game.pregame_total is None or game.state == "pre":
+                        game.pregame_total = ou
+                        self._save_pregame_line(game.id, ou, sp, "espn_pickcenter")
+                    if game.id not in self._espn_lines or self._espn_lines[game.id].spread is None:
+                        self._espn_lines[game.id] = FanDuelOdds(
+                            total_line=ou,
+                            spread=sp,
+                            live=False,
+                            source="espn",
+                        )
+                    if game.fanduel is None:
+                        game.fanduel = self._espn_lines[game.id]
+                    elif game.fanduel.spread is None and sp is not None:
+                        game.fanduel.spread = sp
+
+            snap = parse_espn(payload, ABBR_FIX)
             prev_ctx = game.context or {}
             ctx = build_context(game, snap)
-            for k in ("score_source", "pbp_source", "feed_stale_until", "feed_stale_reason", "ml_model", "ml_drivers", "ml_burst_prob"):
+            for k in ("score_source", "pbp_source", "feed_stale_until", "feed_stale_reason", "ml_model", "ml_drivers", "ml_burst_prob", "sharp_line", "sharp_books", "apollo_raw_mean"):
                 if k in prev_ctx and k not in ctx:
                     ctx[k] = prev_ctx[k]
             game.context = ctx
@@ -544,53 +646,114 @@ class LiveFeed:
                 return ev
         return None
 
-    # -- FanDuel (The Odds API) -----------------------------------------------
+    # -- Sharp Book Consensus (The Odds API: Pinnacle + FanDuel + DraftKings + BetMGM) ---
     async def _refresh_fanduel(self) -> str:
         resp = await self._http.get(
             ODDS_URL,
             params={
                 "apiKey": self.cfg.odds_api_key,
-                "regions": "us",
-                "bookmakers": "fanduel",
+                "bookmakers": SHARP_BOOKMAKERS_PARAM,
                 "markets": self._odds_markets,
                 "oddsFormat": "american",
             },
         )
         resp.raise_for_status()
         remaining = resp.headers.get("x-requests-remaining", "?")
+        try:
+            self._odds_remaining = int(remaining)
+        except (TypeError, ValueError):
+            pass
         by_teams = {
             (_nickname(g.away.name), _nickname(g.home.name)): g for g in self.games.values()
         }
         updated = 0
+        now_mono = time.monotonic()
         for ev in resp.json():
             game = by_teams.get(
                 (_nickname(ev.get("away_team", "")), _nickname(ev.get("home_team", "")))
             )
-            book = next((b for b in ev.get("bookmakers") or [] if b.get("key") == "fanduel"), None)
-            if game is None or book is None:
+            if game is None:
                 continue
-            odds = FanDuelOdds(live=game.state == "live", source="fanduel")
-            prev = game.fanduel if (game.fanduel and game.fanduel.source == "fanduel") else None
-            if prev:  # a totals-only poll must not wipe the spread and moneylines
-                odds.spread, odds.home_ml, odds.away_ml = prev.spread, prev.home_ml, prev.away_ml
-            odds.updated_at = book.get("last_update") or now_iso()
-            for market in book.get("markets") or []:
-                outcomes = {o.get("name"): o for o in market.get("outcomes") or []}
-                if market.get("key") == "totals" and "Over" in outcomes:
-                    odds.total_line = float(outcomes["Over"]["point"])
-                    odds.over_price = int(outcomes["Over"]["price"])
-                    odds.under_price = int(outcomes.get("Under", {}).get("price", 0)) or None
-                elif market.get("key") == "spreads":
-                    home = outcomes.get(ev.get("home_team"))
-                    if home:
-                        odds.spread = float(home["point"])
-                elif market.get("key") == "h2h":
-                    home, away = outcomes.get(ev.get("home_team")), outcomes.get(ev.get("away_team"))
-                    odds.home_ml = int(home["price"]) if home else None
-                    odds.away_ml = int(away["price"]) if away else None
-            if odds.total_line is not None:
-                game.fanduel = odds
-                if game.state == "pre":
-                    game.pregame_total = odds.total_line
-                updated += 1
-        return f"{updated} games with FanDuel lines ({remaining} API credits left)"
+            books = [b for b in (ev.get("bookmakers") or []) if b.get("key") in SHARP_BOOK_WEIGHTS]
+            if not books:
+                continue
+
+            total_votes: list[tuple[float, float]] = []
+            raw_totals: list[tuple[float, float]] = []
+            spread_votes: list[tuple[float, float]] = []
+            used_books: list[str] = []
+            fd_over: Optional[int] = None
+            fd_under: Optional[int] = None
+            home_ml: Optional[int] = None
+            away_ml: Optional[int] = None
+            latest_ts = ""
+
+            for b in books:
+                bkey = b["key"]
+                w = SHARP_BOOK_WEIGHTS[bkey]
+                lu = b.get("last_update") or ""
+                if lu > latest_ts:
+                    latest_ts = lu
+                got_tot = False
+                for market in b.get("markets") or []:
+                    outcomes = {o.get("name"): o for o in market.get("outcomes") or []}
+                    if market.get("key") == "totals" and "Over" in outcomes:
+                        pt = float(outcomes["Over"]["point"])
+                        op = int(outcomes["Over"]["price"]) if outcomes["Over"].get("price") is not None else None
+                        up = int(outcomes["Under"]["price"]) if (outcomes.get("Under") or {}).get("price") is not None else None
+                        fair_pt = devig_total_line(pt, op, up)
+                        total_votes.append((w, fair_pt))
+                        raw_totals.append((w, pt))
+                        got_tot = True
+                        if bkey == "fanduel" or fd_over is None:
+                            fd_over, fd_under = op, up
+                    elif market.get("key") == "spreads":
+                        home = outcomes.get(ev.get("home_team"))
+                        if home and home.get("point") is not None:
+                            spread_votes.append((w, float(home["point"])))
+                    elif market.get("key") == "h2h" and (bkey == "pinnacle" or home_ml is None):
+                        home, away = outcomes.get(ev.get("home_team")), outcomes.get(ev.get("away_team"))
+                        if home and home.get("price") is not None:
+                            home_ml = int(home["price"])
+                        if away and away.get("price") is not None:
+                            away_ml = int(away["price"])
+                if got_tot:
+                    used_books.append(bkey)
+
+            if not total_votes:
+                continue
+            w_sum = sum(w for w, _ in total_votes)
+            fair_total = round(sum(w * v for w, v in total_votes) / w_sum, 2)
+            raw_total = round(sum(w * v for w, v in raw_totals) / w_sum, 1)
+            spread_val = (
+                round(sum(w * v for w, v in spread_votes) / sum(w for w, _ in spread_votes), 1)
+                if spread_votes else None
+            )
+
+            odds = FanDuelOdds(
+                total_line=raw_total,
+                fair_total=fair_total,
+                over_price=fd_over,
+                under_price=fd_under,
+                spread=spread_val,
+                home_ml=home_ml,
+                away_ml=away_ml,
+                live=game.state == "live",
+                source="sharp" if len(used_books) >= 2 else (used_books[0] if used_books else "fanduel"),
+                updated_at=latest_ts or now_iso(),
+                books_count=len(used_books),
+                sharp_books=used_books,
+                fetched_mono=now_mono,
+            )
+            prev = game.fanduel if (game.fanduel and game.fanduel.source in ("fanduel", "sharp", "pinnacle", "draftkings", "betmgm")) else None
+            if prev:
+                if odds.spread is None:
+                    odds.spread = prev.spread
+                if odds.home_ml is None:
+                    odds.home_ml, odds.away_ml = prev.home_ml, prev.away_ml
+            game.fanduel = odds
+            if game.state == "pre":
+                game.pregame_total = raw_total
+                self._save_pregame_line(game.id, raw_total, odds.spread, "sharp_pre")
+            updated += 1
+        return f"{updated} games with sharp consensus lines ({remaining} API credits left)"
