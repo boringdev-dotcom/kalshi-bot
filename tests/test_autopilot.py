@@ -238,3 +238,21 @@ def test_agent_status_reflects_all_quarter_apollo_windows():
     st2 = engine.agent_status()
     assert st2["state"] == "idle"
     assert "Apollo buy window" in st2["focus"] and "Q1 10:00" in st2["focus"]
+
+
+def test_predictor_state_cache_avoids_redundant_inference():
+    from courtside.ml.predictor import NBAPredictor
+
+    pred = NBAPredictor()
+    if not pred.available:
+        return
+    g = _live_game(period=4, clock_seconds=420.0, home_score=118, away_score=100, p_ot=0.005, burst_prob=0.10)
+    g.plays = [
+        {"period": 1, "clock": "10:00", "team": "BOS", "text": "BOS 2pt", "away": 0, "home": 2, "points": 2, "kind": "Layup", "shooting": True, "pts_att": 2}
+    ] * 8
+    p1 = pred.predict_game(g)
+    p2 = pred.predict_game(g)
+    assert p1 is p2  # instant cache hit when state hasn't changed!
+    g.home.score += 2
+    p3 = pred.predict_game(g)
+    assert p3 is not p1  # invalidated immediately on score change!

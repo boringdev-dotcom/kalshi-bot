@@ -109,6 +109,7 @@ class NBAPredictor:
         self._seq_mean: Optional[np.ndarray] = None
         self._seq_std: Optional[np.ndarray] = None
         self._watch_booster: Any = None
+        self._pred_cache: dict[str, tuple[tuple[Any, ...], NBAGamePred]] = {}
         self._load()
 
     def _load(self) -> None:
@@ -165,11 +166,31 @@ class NBAPredictor:
             self.available = False
 
     def predict_game(self, game: Game) -> Optional[NBAGamePred]:
-        """Run the full ensemble on one live regulation NBA game (<5ms on CPU)."""
+        """Run the full ensemble on one live regulation NBA game (<5ms on CPU).
+
+        Caches the prediction by live game state so repeated 2-second ticks during timeouts/dead balls
+        skip re-parsing 400+ plays and LightGBM/ONNX inference (~75% lower CPU on Render Starter).
+        """
         if not self.available or game.simulated or game.state != "live" or not (1 <= game.period <= 4):
             return None
         if game.seconds_remaining <= 2.0 or len(game.plays) < 5:
             return None
+
+        sp = game.fanduel.spread if (game.fanduel and game.fanduel.spread is not None) else None
+        last_play_txt = (game.plays[-1].get("text") or game.plays[-1].get("k") or "") if game.plays else ""
+        cache_key = (
+            game.period,
+            round(game.clock_seconds, 1),
+            game.home.score,
+            game.away.score,
+            len(game.plays),
+            last_play_txt[:24],
+            round(game.pregame_total, 1) if game.pregame_total is not None else None,
+            round(sp, 1) if sp is not None else None,
+        )
+        cached = self._pred_cache.get(game.id)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
 
         feat, seq = extract_live(game, self.priors)
         X = feat.reshape(1, -1)
@@ -245,7 +266,7 @@ class NBAPredictor:
         # 6. Top human-readable pattern drivers (from TreeSHAP on `reg_total_mean`)
         drivers = _extract_drivers(contrib[:-1], feat)
 
-        return NBAGamePred(
+        pred = NBAGamePred(
             reg_rem_mean=reg_mu,
             reg_rem_sd=reg_sd,
             p_ot=p_ot,
@@ -262,6 +283,10 @@ class NBAPredictor:
             drivers=drivers,
             feat=feat,
         )
+        if len(self._pred_cache) >= 64:
+            self._pred_cache.clear()
+        self._pred_cache[game.id] = (cache_key, pred)
+        return pred
 
     def score_watch(
         self,

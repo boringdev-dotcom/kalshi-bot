@@ -182,8 +182,13 @@ class Engine:
         else:
             self.games = await self.feed.refresh()
         self.by_id = {g.id: g for g in self.games}
+        is_live_feed = not isinstance(self.feed, SimFeed)
         for game in self.games:
-            refresh_game(game)
+            if is_live_feed and game.state == "live":
+                # Keep ML inference off the asyncio event loop so Render /health never times out.
+                await asyncio.to_thread(refresh_game, game)
+            else:
+                refresh_game(game)
             self._record_timeline(game)
 
         self.observer.observe(self.games)  # quarter markets: watched, never traded by the agent
