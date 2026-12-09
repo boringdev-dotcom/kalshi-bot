@@ -206,9 +206,40 @@ def test_apollo_gate_and_healthy_favorite_floor_block_premature_sells():
     assert wobble["action"] == "hold"
     assert "normal wobble" in wobble["reason"]
 
+    # If the LLM panics (65%) on a 5c dip (87c -> 82c) while Apollo still rates 76%, it is held as a wobble
+    apollo_wobble = checked(verdict("sell", 0.65), bid=82, apollo_healthy=False, apollo_p_win=0.76, entry_price=87)
+    assert apollo_wobble["action"] == "hold"
+    assert "normal wobble" in apollo_wobble["reason"]
+
     # Once Apollo flags danger (apollo_healthy=False) and win chance genuinely drops, sell goes through
-    real_exit = checked(verdict("sell", 0.45), bid=62, apollo_healthy=False, entry_price=90)
+    real_exit = checked(verdict("sell", 0.45), bid=62, apollo_healthy=False, apollo_p_win=0.52, entry_price=90)
     assert real_exit["action"] == "sell"
+
+
+def test_burst_only_wake_does_not_unlock_sell_while_apollo_still_healthy():
+    engine, game = nba_setup()
+    engine.brain = FakeBrain(
+        verdict("sell", 0.65, "high", "Quick two-basket burst, bail at 82c."),
+        verdict("sell", 0.48, "high", "Win chance actually broke down to 52%."),
+    )
+    rung = game.spreads[0]
+    rung.yes_bid, rung.no_bid, rung.p_under = 87, 13, 0.13
+    pos = asyncio.run(engine.manual_order(rung.ticker, "over", 10, 87, watch=True))
+    rung.yes_bid, rung.p_under = 82, 0.22  # 5c dip, still 78% favorite
+
+    # Burst-only wake_claude=True while Apollo still rates p_win=0.78 (>= 0.70) and recommend_sell=False
+    st = engine.watcher.states.setdefault(pos["id"], engine.watcher.states.get(pos["id"]) or __import__("courtside.agent.watch", fromlist=["WatchState"]).WatchState())
+    st.ml_read = {"p_win": 0.78, "p_loss": 0.22, "burst_prob": 0.50, "wake_claude": True, "recommend_sell": False}
+    asyncio.run(engine._ask_about_bet(pos["id"], "Apollo Watch alert: 3-min burst risk 50%."))
+    assert len(engine.positions_api()) == 1
+    assert "Held by Apollo v2" in engine.positions_api()[0]["watch_note"]["reason"]
+
+    # Once Apollo's p_win genuinely falls below 70% (0.52) with wake_claude=True and bid drops to 55c, sell goes through
+    rung.yes_bid, rung.p_under = 55, 0.48
+    st.ml_read = {"p_win": 0.52, "p_loss": 0.48, "burst_prob": 0.55, "wake_claude": True, "recommend_sell": False}
+    asyncio.run(engine._ask_about_bet(pos["id"], "Apollo Watch alert: calibrated win chance is 52%."))
+    assert engine.positions_api() == []
+    assert engine.trades_api()[0]["exit_price"] == 55
 
 
 def test_claude_holds_through_an_alarm_and_sells_when_it_judges_the_bet_gone():

@@ -169,7 +169,8 @@ def checked(
         ap = f" at {apollo_p_win:.0%}" if apollo_p_win is not None else ""
         return {**verdict, "action": "hold", "concern": "medium",
                 "reason": f"{verdict['reason']} (Held by Apollo v2: Apollo still rates this bet healthy{ap} with no danger alert.)"}
-    if entry_price is not None and verdict["win_chance"] >= HEALTHY_WIN_FLOOR and bid >= entry_price - MINOR_WOBBLE_CENTS:
+    best_p = max(verdict["win_chance"], apollo_p_win or 0.0)
+    if entry_price is not None and best_p >= HEALTHY_WIN_FLOOR and bid >= entry_price - MINOR_WOBBLE_CENTS:
         return {**verdict, "action": "hold", "concern": "medium",
-                "reason": f"{verdict['reason']} (Held anyway: {verdict['win_chance']:.0%} win chance at {bid}c vs {entry_price}c entry is a normal wobble, not a collapse.)"}
+                "reason": f"{verdict['reason']} (Held anyway: {best_p:.0%} win chance at {bid}c vs {entry_price}c entry is a normal wobble, not a collapse.)"}
     return verdict

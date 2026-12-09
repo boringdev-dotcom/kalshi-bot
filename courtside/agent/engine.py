@@ -51,7 +51,7 @@ from .policy import (
     size_order,
     watch_signal,
 )
-from .watch import BetWatcher, checked
+from .watch import HEALTHY_WIN_FLOOR, BetWatcher, checked
 
 log = logging.getLogger(__name__)
 
@@ -1741,9 +1741,12 @@ class Engine:
             ml_read = self.watcher.ml_note(bet_id)
             apollo_healthy = bool(
                 ml_read is not None
-                and not ml_read.get("wake_claude")
                 and not ml_read.get("recommend_sell")
                 and sig is None
+                and (
+                    not ml_read.get("wake_claude")
+                    or float(ml_read.get("p_win") or 0.0) >= HEALTHY_WIN_FLOOR
+                )
             )
             verdict = checked(
                 verdict,
