@@ -140,8 +140,11 @@ class BetWatcher:
         self.states.pop(bet_id, None)
 
 
-HEALTHY_WIN_FLOOR = 0.70  # never sell a watched bet Claude still rates >= 70% on a minor wobble
+HEALTHY_WIN_FLOOR = 0.70  # never sell a watched bet rated >= 70% on a minor wobble
 MINOR_WOBBLE_CENTS = 8    # within 8c of entry is a normal wobble, not a collapse
+AUTOPILOT_SELL_MAX_BID = 65   # NBA Autopilot Unders only sell on real breakdowns (bid <= 65c and >= 15c drop)
+AUTOPILOT_SELL_MIN_DROP = 15
+AUTOPILOT_OT_OVERRIDE = 0.15  # live Q4 full-game OT risk >= 15% can bypass the 65c floor
 
 
 def checked(
@@ -151,12 +154,16 @@ def checked(
     apollo_healthy: bool = False,
     apollo_p_win: Optional[float] = None,
     entry_price: Optional[int] = None,
+    autopilot_under: bool = False,
+    ot_emergency: bool = False,
 ) -> dict[str, Any]:
     """Enforce hard Watch guardrails on a Claude sell verdict.
 
     1. Consistency: never sell when Claude's own win estimate beats the bid by 10c+.
     2. Apollo gate (NBA): never sell while Apollo v2 still rates the bet healthy (no Watch alert).
     3. Healthy-favorite floor: never sell a bet still rated >= 70% on a minor wobble near entry.
+    4. Autopilot breakdown floor: live NBA Autopilot Unders only exit once bid <= 65c and down >= 15c
+       from entry (unless live Q4 full-game OT danger >= 15%).
     """
     if verdict["action"] != "sell":
         return verdict
@@ -173,4 +180,11 @@ def checked(
     if entry_price is not None and best_p >= HEALTHY_WIN_FLOOR and bid >= entry_price - MINOR_WOBBLE_CENTS:
         return {**verdict, "action": "hold", "concern": "medium",
                 "reason": f"{verdict['reason']} (Held anyway: {best_p:.0%} win chance at {bid}c vs {entry_price}c entry is a normal wobble, not a collapse.)"}
+    if autopilot_under and not ot_emergency:
+        drop = (entry_price - bid) if entry_price is not None else AUTOPILOT_SELL_MIN_DROP
+        if bid > AUTOPILOT_SELL_MAX_BID or drop < AUTOPILOT_SELL_MIN_DROP:
+            vs = f" vs {entry_price}c entry" if entry_price is not None else ""
+            return {**verdict, "action": "hold", "concern": "medium",
+                    "reason": f"{verdict['reason']} (Held by breakdown floor: {bid}c bid{vs} has not broken below "
+                              f"{AUTOPILOT_SELL_MAX_BID}c / -{AUTOPILOT_SELL_MIN_DROP}c yet.)"}
     return verdict

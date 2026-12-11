@@ -119,6 +119,17 @@ def test_find_apollo_entries_all_quarters_with_strict_high_conviction_gates():
     skip_stale = find_apollo_entries(g_stale)
     assert isinstance(skip_stale, Skip) and skip_stale.code == "stale_feed"
 
+    # 5. Tight Q4 game (margin <= 7 or p_ot >= 8%) is blocked across the ENTIRE Q4 10:00-5:00 window (e.g. 8:00 left)
+    g_tight_early_q4 = _live_game(period=4, clock_seconds=480.0, home_score=95, away_score=90, p_ot=0.06)
+    g_tight_early_q4.ladder = [_rung("FG-GOOD", "game", 222.5, ask=84, bid=81, p_under=0.89)]
+    skip_tight = find_apollo_entries(g_tight_early_q4)
+    assert isinstance(skip_tight, Skip) and skip_tight.code == "close_game"
+
+    g_ot_q4 = _live_game(period=4, clock_seconds=480.0, home_score=100, away_score=90, p_ot=0.09)
+    g_ot_q4.ladder = [_rung("FG-GOOD", "game", 222.5, ask=84, bid=81, p_under=0.89)]
+    skip_ot = find_apollo_entries(g_ot_q4)
+    assert isinstance(skip_ot, Skip) and skip_ot.code == "close_game"
+
 
 def test_apollo_autopilot_two_tick_lag_confirmation_and_watch_handoff():
     engine = make_engine()

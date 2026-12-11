@@ -215,6 +215,20 @@ def test_apollo_gate_and_healthy_favorite_floor_block_premature_sells():
     real_exit = checked(verdict("sell", 0.45), bid=62, apollo_healthy=False, apollo_p_win=0.52, entry_price=90)
     assert real_exit["action"] == "sell"
 
+    # Autopilot Under breakdown floor: blocks premature 66c-75c shake-outs (IND@WAS 80->75c, SA@MEM 85->66c),
+    # allows real <=65c & -15c crashes (BKN@CHI 79->51c, NO@BKN 82->24c) and Q4 OT emergencies
+    held_75 = checked(verdict("sell", 0.62), bid=75, entry_price=80, autopilot_under=True)
+    assert held_75["action"] == "hold" and "breakdown floor" in held_75["reason"]
+
+    held_66 = checked(verdict("sell", 0.58), bid=66, entry_price=85, autopilot_under=True)
+    assert held_66["action"] == "hold" and "breakdown floor" in held_66["reason"]
+
+    sold_51 = checked(verdict("sell", 0.45), bid=51, entry_price=79, autopilot_under=True)
+    assert sold_51["action"] == "sell"
+
+    sold_ot = checked(verdict("sell", 0.62), bid=74, entry_price=84, autopilot_under=True, ot_emergency=True)
+    assert sold_ot["action"] == "sell"
+
 
 def test_burst_only_wake_does_not_unlock_sell_while_apollo_still_healthy():
     engine, game = nba_setup()

@@ -198,7 +198,8 @@ APOLLO_AUTO_Q_MIN_VOLUME = 200.0    # stricter depth on quarter books so Watch e
 APOLLO_AUTO_MAX_SPREAD_CENTS = 6
 APOLLO_AUTO_Q_MAX_SPREAD_CENTS = 5  # tighter spread cap on quarter totals
 APOLLO_AUTO_MAX_BURST = 0.25        # skip unders when 3-min scoring burst risk >= 25%
-APOLLO_AUTO_MAX_OT = 0.12           # skip full-game Q4 unders when OT risk >= 12%
+APOLLO_AUTO_MAX_OT = 0.08           # skip Q4 unders when OT risk >= 8%
+APOLLO_AUTO_Q4_CLOSE_MARGIN = 7     # skip Q4 unders across full 10:00-5:00 window when margin <= 7 pts
 
 
 def apollo_auto_stake(
@@ -369,8 +370,8 @@ def find_apollo_entries(
 
     # Tier 1: Full-game Q4 Under (and Tier 4: Q4 quarter Under, both skip tight/OT crunch time)
     if want_q4_full or want_q4_qtr:
-        tight_late = q_mins <= 5.5 and game.margin <= 8
-        if p_ot >= APOLLO_AUTO_MAX_OT or tight_late:
+        tight_q4 = game.margin <= APOLLO_AUTO_Q4_CLOSE_MARGIN or (q_mins <= 5.5 and game.margin <= 8)
+        if p_ot >= APOLLO_AUTO_MAX_OT or tight_q4:
             return Skip(
                 "close_game",
                 f"Pass on {game.label}: tight Q4 / OT risk ({p_ot:.0%})",

@@ -51,7 +51,7 @@ from .policy import (
     size_order,
     watch_signal,
 )
-from .watch import HEALTHY_WIN_FLOOR, BetWatcher, checked
+from .watch import AUTOPILOT_OT_OVERRIDE, HEALTHY_WIN_FLOOR, BetWatcher, checked
 
 log = logging.getLogger(__name__)
 
@@ -1748,12 +1748,16 @@ class Engine:
                     or float(ml_read.get("p_win") or 0.0) >= HEALTHY_WIN_FLOOR
                 )
             )
+            p_ot = float(game.projection.p_ot) if game.projection else (float(game.ml_pred.p_ot) if game.ml_pred else 0.0)
+            ot_emergency = bool(game.period == 4 and row["segment"] == "game" and p_ot >= AUTOPILOT_OT_OVERRIDE)
             verdict = checked(
                 verdict,
                 bid,
                 apollo_healthy=apollo_healthy,
                 apollo_p_win=ml_read["p_win"] if ml_read else None,
                 entry_price=row["entry_price"],
+                autopilot_under=(row["opened_by"] == "agent" and row["side"] == "under"),
+                ot_emergency=ot_emergency,
             )
         self.watcher.record(bet_id, verdict, now_iso())
         self.hub.emit("positions", self.positions_api())
