@@ -35,6 +35,12 @@ from .memory import MemoryStore, situation_tags
 from .observer import QuarterObserver
 from .playbook import Q4_UNDER, Playbook
 from .policy import (
+    APOLLO_AUTO_MAX_ASK,
+    APOLLO_AUTO_MAX_EDGE_CENTS,
+    APOLLO_AUTO_MAX_SPREAD_CENTS,
+    APOLLO_AUTO_MIN_ASK,
+    APOLLO_AUTO_MIN_EDGE_CENTS,
+    APOLLO_AUTO_Q_MAX_SPREAD_CENTS,
     EXIT_PROFILES,
     Candidate,
     ExitSignal,
@@ -51,7 +57,7 @@ from .policy import (
     size_order,
     watch_signal,
 )
-from .watch import AUTOPILOT_OT_OVERRIDE, HEALTHY_WIN_FLOOR, BetWatcher, checked
+from .watch import AUTOPILOT_OT_OVERRIDE, HEALTHY_WIN_FLOOR, LATE_WINNING_LOCK_S, BetWatcher, checked
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +69,7 @@ LOCATION_WARN = timedelta(hours=24)  # say Kalshi's location check is about to r
 LOCATION_EVERY_S = 300  # how often its date is read; more often once it has run out, to notice a renewal
 LOCATION_EXPIRED_EVERY_S = 30
 APOLLO_CONFIRM_S = 3.5  # edge + score must hold across 2 live ticks (~4s) to defeat ESPN feed lag
+APOLLO_LIVE_BOOK_DROP_CENTS = 3  # abort live buy if Kalshi ask plunged >=3c below cached quote (adverse selection)
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "trading_mode": "paper",
@@ -1474,11 +1481,88 @@ class Engine:
         finally:
             self._reviewing.discard(rkey)
 
+    async def _live_quote(self, ticker: str, side: str) -> tuple[Optional[int], Optional[int]]:
+        """Fetch millisecond-fresh (best_bid, best_ask) in cents directly from Kalshi's live orderbook."""
+        try:
+            book = await self.kalshi.orderbook(ticker)
+        except Exception as exc:
+            log.warning("live orderbook check failed for %s: %s", ticker, exc)
+            return None, None
+        no_lv = book.get("no") or []
+        yes_lv = book.get("yes") or []
+        if side == "under":
+            bid = int(round(no_lv[0][0])) if no_lv else None
+            ask = int(round(100.0 - yes_lv[0][0])) if yes_lv else None
+            return bid, ask
+        bid = int(round(yes_lv[0][0])) if yes_lv else None
+        ask = int(round(100.0 - no_lv[0][0])) if no_lv else None
+        return bid, ask
+
+    @staticmethod
+    def _late_winning_under(game: Game, row: dict[str, Any], *, ot_emergency: bool) -> bool:
+        """True when a live NBA Under is still winning inside the final 45s (avoid dumping into thin closing books)."""
+        if game.state != "live" or row["kind"] != "total" or row["side"] != "under":
+            return False
+        if game.period < 1 or game.period > 4 or game.clock_seconds > LATE_WINNING_LOCK_S:
+            return False
+        seg = row["segment"]
+        if seg == "game":
+            return game.period == 4 and not ot_emergency and game.margin > 4 and game.total < row["strike"]
+        if seg.startswith("q") and len(seg) == 2 and seg[1].isdigit():
+            q = int(seg[1])
+            if game.period != q:
+                return False
+            a_pts = game.away.quarters[q - 1] if len(game.away.quarters) >= q else 0
+            h_pts = game.home.quarters[q - 1] if len(game.home.quarters) >= q else 0
+            return (a_pts + h_pts) < row["strike"]
+        return False
+
     async def _enter(self, game: Game, plan: dict[str, Any]) -> None:
         cand: Candidate = plan["cand"]
         view = plan["view"]
         memory_ids = [m["id"] for m in plan["memories"]]
         is_apollo = bool(plan.get("apollo"))
+        if is_apollo and self.settings["trading_mode"] == "live" and not game.simulated:
+            live_bid, live_ask = await self._live_quote(cand.rung.ticker, "under")
+            rkey = plan.get("review_key") or f"{game.id}:{cand.rung.segment}"
+            is_qtr = cand.rung.segment != "game"
+            max_sp = APOLLO_AUTO_Q_MAX_SPREAD_CENTS if is_qtr else APOLLO_AUTO_MAX_SPREAD_CENTS
+            if live_ask is None or live_bid is None:
+                self._vetoed[rkey] = time.monotonic() + 30
+                self._skip(game, Skip("live_book_empty", f"Pass on {game.label}: live book empty", "Kalshi live orderbook had no active two-sided quote at order time."))
+                return
+            if cand.price - live_ask >= APOLLO_LIVE_BOOK_DROP_CENTS:
+                self._vetoed[rkey] = time.monotonic() + 45
+                self._skip(
+                    game,
+                    Skip(
+                        "live_book_drop",
+                        f"Pass on {game.label}: live ask dropped {cand.price}c -> {live_ask}c",
+                        f"Live Kalshi orderbook ask plunged {cand.price - live_ask}c below the cached {cand.price}c quote — likely a live scoring burst. Skipping to avoid adverse selection.",
+                    ),
+                )
+                return
+            live_edge_c = cand.p_model * 100.0 - live_ask
+            if (
+                not (APOLLO_AUTO_MIN_ASK <= live_ask <= APOLLO_AUTO_MAX_ASK)
+                or live_ask > cand.price + 1
+                or (live_ask - live_bid) > max_sp
+                or not (APOLLO_AUTO_MIN_EDGE_CENTS - 1e-9 <= live_edge_c <= APOLLO_AUTO_MAX_EDGE_CENTS + 1e-9)
+            ):
+                self._vetoed[rkey] = time.monotonic() + 30
+                self._skip(
+                    game,
+                    Skip(
+                        "live_book_moved",
+                        f"Pass on {game.label}: live book moved ({live_bid}c/{live_ask}c)",
+                        f"Live Kalshi quote ({live_bid}c bid / {live_ask}c ask, {live_edge_c:+.1f}c edge) no longer clears Autopilot gates.",
+                    ),
+                )
+                return
+            cand.rung.no_bid = live_bid
+            cand.rung.no_ask = live_ask
+            cand.price = live_ask
+            cand.edge = live_edge_c / 100.0
         try:
             pos = await self.open_position(
                 game, cand.rung, "under", plan["contracts"], cand.price,
@@ -1732,32 +1816,79 @@ class Engine:
             return
         verdict = await self.brain.review_watched(game.id, self._watched_bet(row, game, rung), why)
         row = self.db.one("SELECT * FROM positions WHERE id=? AND status='open'", [bet_id])
-        if not row:
+        game = self.by_id.get(row["game_id"]) if row else None
+        rung = game.rung(row["ticker"]) if game else None
+        if not row or not game or not rung:
             return  # sold or settled while Claude was thinking
         bid = rung.bid(row["side"])
         if verdict is not None:
             p_now = position_p_win(row["side"], rung)
-            sig = watch_signal(entry_price=row["entry_price"], p_entry=row["p_win_entry"], p_now=p_now, bid=bid)
             ml_read = self.watcher.ml_note(bet_id)
-            apollo_healthy = bool(
-                ml_read is not None
-                and not ml_read.get("recommend_sell")
-                and sig is None
-                and (
-                    not ml_read.get("wake_claude")
-                    or float(ml_read.get("p_win") or 0.0) >= HEALTHY_WIN_FLOOR
-                )
-            )
+            # Re-fetch millisecond-fresh live bid before any Watch sell so stale 8s quotes never dump a winner
+            if verdict["action"] == "sell" and row["mode"] == "live":
+                live_bid, _ = await self._live_quote(row["ticker"], row["side"])
+                if live_bid is not None:
+                    bid = live_bid
+                    if row["side"] == "under":
+                        rung.no_bid = live_bid
+                    else:
+                        rung.yes_bid = live_bid
+                    if game.ml_pred is not None and not game.simulated:
+                        from ..ml.predictor import get_predictor
+                        st = self.watcher.states.get(bet_id)
+                        hist = st.p_history if st else []
+                        p_prev = hist[-2] if len(hist) >= 2 else p_now
+                        p_3step = hist[-4] if len(hist) >= 4 else (hist[0] if hist else p_now)
+                        p_min = st.p_min if (st and st.p_min is not None) else p_now
+                        fresh_ml = get_predictor().score_watch(
+                            pred=game.ml_pred,
+                            p_now=p_now,
+                            p_entry=float(row["p_win_entry"] or row["entry_price"] / 100.0),
+                            p_prev=p_prev,
+                            p_3step=p_3step,
+                            p_min=p_min,
+                            bid_cents=live_bid,
+                            segment=row["segment"],
+                            kind=row["kind"],
+                            side=row["side"],
+                        )
+                        if fresh_ml is not None:
+                            ml_read = fresh_ml
+                            if st is not None:
+                                st.ml_read = fresh_ml
+            sig = watch_signal(entry_price=row["entry_price"], p_entry=row["p_win_entry"], p_now=p_now, bid=bid)
             p_ot = float(game.projection.p_ot) if game.projection else (float(game.ml_pred.p_ot) if game.ml_pred else 0.0)
             ot_emergency = bool(game.period == 4 and row["segment"] == "game" and p_ot >= AUTOPILOT_OT_OVERRIDE)
+            is_autopilot = row["opened_by"] == "agent"
+            if is_autopilot:
+                # Obey the 6,899-game trained Apollo Watch model: never let the LLM panic-sell while
+                # Apollo's counterfactual pattern model still says Hold (recommend_sell=False).
+                apollo_healthy = bool(
+                    ml_read is not None
+                    and not ml_read.get("recommend_sell")
+                    and sig is None
+                    and not ot_emergency
+                )
+            else:
+                apollo_healthy = bool(
+                    ml_read is not None
+                    and not ml_read.get("recommend_sell")
+                    and sig is None
+                    and (
+                        not ml_read.get("wake_claude")
+                        or float(ml_read.get("p_win") or 0.0) >= HEALTHY_WIN_FLOOR
+                    )
+                )
+            late_winning = self._late_winning_under(game, row, ot_emergency=ot_emergency)
             verdict = checked(
                 verdict,
                 bid,
                 apollo_healthy=apollo_healthy,
                 apollo_p_win=ml_read["p_win"] if ml_read else None,
                 entry_price=row["entry_price"],
-                autopilot_under=(row["opened_by"] == "agent" and row["side"] == "under"),
+                autopilot_under=(is_autopilot and row["side"] == "under"),
                 ot_emergency=ot_emergency,
+                late_winning=late_winning,
             )
         self.watcher.record(bet_id, verdict, now_iso())
         self.hub.emit("positions", self.positions_api())

@@ -145,6 +145,7 @@ MINOR_WOBBLE_CENTS = 8    # within 8c of entry is a normal wobble, not a collaps
 AUTOPILOT_SELL_MAX_BID = 65   # NBA Autopilot Unders only sell on real breakdowns (bid <= 65c and >= 15c drop)
 AUTOPILOT_SELL_MIN_DROP = 15
 AUTOPILOT_OT_OVERRIDE = 0.15  # live Q4 full-game OT risk >= 15% can bypass the 65c floor
+LATE_WINNING_LOCK_S = 45.0    # never dump an Under that is still winning inside the final 45s
 
 
 def checked(
@@ -156,17 +157,23 @@ def checked(
     entry_price: Optional[int] = None,
     autopilot_under: bool = False,
     ot_emergency: bool = False,
+    late_winning: bool = False,
 ) -> dict[str, Any]:
     """Enforce hard Watch guardrails on a Claude sell verdict.
 
-    1. Consistency: never sell when Claude's own win estimate beats the bid by 10c+.
-    2. Apollo gate (NBA): never sell while Apollo v2 still rates the bet healthy (no Watch alert).
-    3. Healthy-favorite floor: never sell a bet still rated >= 70% on a minor wobble near entry.
-    4. Autopilot breakdown floor: live NBA Autopilot Unders only exit once bid <= 65c and down >= 15c
+    1. Late-winning lock: never sell an Under still winning inside the final 45s (thin closing book).
+    2. Consistency: never sell when Claude's own win estimate beats the bid by 10c+.
+    3. Apollo gate (NBA): on Autopilot bets, only unlock sells when Apollo's trained Watch model
+       fires `recommend_sell` (or hard alarm / Q4 OT emergency); never let the LLM overrule Hold.
+    4. Healthy-favorite floor: never sell a bet still rated >= 70% on a minor wobble near entry.
+    5. Autopilot breakdown floor: live NBA Autopilot Unders only exit once bid <= 65c and down >= 15c
        from entry (unless live Q4 full-game OT danger >= 15%).
     """
     if verdict["action"] != "sell":
         return verdict
+    if late_winning:
+        return {**verdict, "action": "hold", "concern": "medium",
+                "reason": f"{verdict['reason']} (Held: still winning inside the final {int(LATE_WINNING_LOCK_S)}s — not crossing a thin closing book.)"}
     if bid is None or verdict["win_chance"] * 100 >= bid + CONSISTENCY_CENTS:
         worth = f"{verdict['win_chance']:.0%}"
         return {**verdict, "action": "hold", "concern": "high",
@@ -175,7 +182,7 @@ def checked(
     if apollo_healthy:
         ap = f" at {apollo_p_win:.0%}" if apollo_p_win is not None else ""
         return {**verdict, "action": "hold", "concern": "medium",
-                "reason": f"{verdict['reason']} (Held by Apollo v2: Apollo still rates this bet healthy{ap} with no danger alert.)"}
+                "reason": f"{verdict['reason']} (Held by Apollo v2: trained Watch model says Hold{ap} — selling at {bid}c does not beat holding.)"}
     best_p = max(verdict["win_chance"], apollo_p_win or 0.0)
     if entry_price is not None and best_p >= HEALTHY_WIN_FLOOR and bid >= entry_price - MINOR_WOBBLE_CENTS:
         return {**verdict, "action": "hold", "concern": "medium",

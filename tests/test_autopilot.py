@@ -267,3 +267,57 @@ def test_predictor_state_cache_avoids_redundant_inference():
     g.home.score += 2
     p3 = pred.predict_game(g)
     assert p3 is not p1  # invalidated immediately on score change!
+
+
+def test_apollo_live_orderbook_aborts_adverse_selection_drop():
+    engine = make_engine()
+    engine.settings["trading_mode"] = "live"
+    engine.settings["data_source"] = "live"
+    g = _live_game(period=1, clock_seconds=360.0)
+    r = _rung("KXNBA1Q-ATLPOR-65", "q1", 64.5, ask=82, bid=79, p_under=0.88, vol=300.0)
+    g.quarter_markets = {"q1": {"total": [r]}}
+    engine.games, engine.by_id = [g], {g.id: g}
+
+    found = find_apollo_entries(g)
+    assert isinstance(found, list) and len(found) == 1
+    cand = found[0]
+    plan = {
+        "apollo": True,
+        "review_key": f"{g.id}:q1",
+        "ticker": r.ticker,
+        "cand": cand,
+        "view": {"n": 0},
+        "contracts": 10,
+        "cost": 8.35,
+        "profile": "balanced",
+        "memories": [],
+        "tags": [],
+    }
+
+    # ATL@POR pattern: cached ask was 82c, but live Kalshi orderbook plunged to 72c (yes_bid=28c) during layup barrage!
+    filled_calls = []
+
+    async def fake_orderbook_drop(ticker):
+        return {"no": [(70.0, 50.0)], "yes": [(28.0, 50.0)]}  # live no_ask = 100 - 28 = 72c (-10c drop!)
+
+    async def fake_fill(*args, **kwargs):
+        filled_calls.append(args)
+        return {"filled": 10, "price": 82.0, "fees": 0.10}
+
+    engine.kalshi.orderbook = fake_orderbook_drop
+    engine.kalshi.fill_order = fake_fill
+
+    asyncio.run(engine._enter(g, plan))
+    assert filled_calls == []  # aborted before hitting Kalshi!
+    assert engine.positions_api() == []
+    assert f"{g.id}:q1" in engine._vetoed
+
+    # When live orderbook stays stable at 83c (yes_bid=17c, no_bid=80c, spread=3c, edge=+5c) -> fills cleanly at 83c!
+    async def fake_orderbook_ok(ticker):
+        return {"no": [(80.0, 50.0)], "yes": [(17.0, 50.0)]}  # live no_ask = 83c
+
+    engine.kalshi.orderbook = fake_orderbook_ok
+    asyncio.run(engine._enter(g, plan))
+    assert len(filled_calls) == 1
+    assert filled_calls[0][4] == 83  # live ask passed as limit!
+    assert len(engine.positions_api()) == 1

@@ -229,6 +229,59 @@ def test_apollo_gate_and_healthy_favorite_floor_block_premature_sells():
     sold_ot = checked(verdict("sell", 0.62), bid=74, entry_price=84, autopilot_under=True, ot_emergency=True)
     assert sold_ot["action"] == "sell"
 
+    # Late-winning lock: never sell an Under still winning inside the final 45s
+    held_late = checked(verdict("sell", 0.45), bid=55, entry_price=89, autopilot_under=True, late_winning=True)
+    assert held_late["action"] == "hold" and "final 45s" in held_late["reason"]
+
+
+def test_autopilot_watch_obeys_trained_recommend_sell_and_live_orderbook_recheck():
+    from courtside.agent.watch import WatchState
+    from courtside.domain import Rung
+
+    engine, game = nba_setup()
+    game.period, game.clock_seconds, game.clock = 2, 180.0, "3:00"
+    game.away.quarters, game.home.quarters = [25, 20], [25, 22]  # Q2 total = 42 < 56.5
+    rung = Rung(ticker="KXNBA2Q-NYKMIA-57", strike=56.5, segment="q2", kind="total", no_bid=83, no_ask=85, yes_bid=15, yes_ask=17, p_under=0.88)
+    game.quarter_markets = {"q2": {"total": [rung]}}
+    pos = asyncio.run(engine.open_position(game, rung, "under", 10, 85, opened_by="agent", watch=True))
+
+    # 1. NYK@MIA pattern: bid drops to 56c and LLM panics (52%), but trained Apollo Watch says recommend_sell=False -> HELD!
+    rung.no_bid, rung.p_under = 56, 0.62
+    engine.brain = FakeBrain(
+        verdict("sell", 0.52, "high", "Quick 3-pointer flurry, bail at 56c."),
+        verdict("sell", 0.50, "high", "Stale cached 58c bid looks scary."),
+        verdict("sell", 0.42, "high", "Real breakdown confirmed by Apollo."),
+    )
+    st = engine.watcher.states.setdefault(pos["id"], WatchState())
+    st.ml_read = {"p_win": 0.62, "p_loss": 0.38, "burst_prob": 0.52, "wake_claude": True, "recommend_sell": False}
+    asyncio.run(engine._ask_about_bet(pos["id"], "Apollo Watch alert"))
+    assert len(engine.positions_api()) == 1
+    assert "trained Watch model says Hold" in engine.positions_api()[0]["watch_note"]["reason"]
+
+    # 2. GSW@CLE 6.8s bug: cached bid is stale 58c and recommend_sell=True, but live orderbook snapped back to 88c + final 45s -> HELD!
+    engine.db.update("positions", pos["id"], {"mode": "live"})
+    game.clock_seconds, game.clock = 12.0, "0:12"
+    rung.no_bid = 58
+
+    async def fake_orderbook(ticker):
+        return {"no": [(88.0, 50.0)], "yes": [(10.0, 50.0)]}
+
+    engine.kalshi.orderbook = fake_orderbook
+    st.ml_read = {"p_win": 0.48, "p_loss": 0.52, "burst_prob": 0.60, "wake_claude": True, "recommend_sell": True}
+    asyncio.run(engine._ask_about_bet(pos["id"], "Apollo Watch alert"))
+    assert len(engine.positions_api()) == 1
+    assert rung.no_bid == 88  # live orderbook refreshed stale rung bid!
+    assert "final 45s" in engine.positions_api()[0]["watch_note"]["reason"]
+
+    # 3. Genuine dying bet (BKN@CHI pattern): clock > 45s, trained Watch recommend_sell=True, live bid 51c <= 65c -> SOLD!
+    engine.db.update("positions", pos["id"], {"mode": "paper"})
+    game.clock_seconds, game.clock = 180.0, "3:00"
+    rung.no_bid, rung.p_under = 51, 0.45
+    st.ml_read = {"p_win": 0.45, "p_loss": 0.55, "burst_prob": 0.65, "wake_claude": True, "recommend_sell": True}
+    asyncio.run(engine._ask_about_bet(pos["id"], "Apollo Watch alert"))
+    assert engine.positions_api() == []
+    assert engine.trades_api()[0]["exit_price"] == 51
+
 
 def test_burst_only_wake_does_not_unlock_sell_while_apollo_still_healthy():
     engine, game = nba_setup()
