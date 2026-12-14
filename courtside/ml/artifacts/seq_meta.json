@@ -5,7 +5,7 @@
   "seq_dim": 17,
   "best_val_core_mean": 6.33927,
   "onnx_max_diff": 2.384185791015625e-07,
-  "cpu_1t_ms": 4.24,
+  "cpu_1t_ms": 3.78,
   "val_rmse_gbdt": 11.1955,
   "val_rmse_ensemble": 11.1969,
   "onnx_kb": 2786.5

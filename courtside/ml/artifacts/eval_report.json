@@ -1,126 +1,126 @@
 {
-  "test_snapshots": 61792,
-  "test_games": 818,
+  "test_snapshots": 65373,
+  "test_games": 866,
   "totals": {
     "all_quarters": {
-      "baseline_rmse": 12.6275,
-      "gbdt_rmse": 12.2812,
-      "ensemble_rmse": 12.2785,
-      "baseline_logloss": 0.48793,
-      "gbdt_logloss": 0.47267,
-      "ensemble_logloss": 0.47179,
-      "baseline_brier": 0.16143,
-      "gbdt_brier": 0.15549,
-      "ensemble_brier": 0.15531
+      "baseline_rmse": 12.5764,
+      "gbdt_rmse": 12.2474,
+      "ensemble_rmse": 12.2446,
+      "baseline_logloss": 0.48878,
+      "gbdt_logloss": 0.47455,
+      "ensemble_logloss": 0.47364,
+      "baseline_brier": 0.16183,
+      "gbdt_brier": 0.15629,
+      "ensemble_brier": 0.15609
     },
     "q4_only": {
-      "baseline_rmse": 8.456,
-      "gbdt_rmse": 7.9171,
-      "ensemble_rmse": 7.9108,
-      "baseline_logloss": 0.39455,
-      "gbdt_logloss": 0.37317,
-      "ensemble_logloss": 0.37192,
-      "baseline_brier": 0.12565,
-      "gbdt_brier": 0.11764,
-      "ensemble_brier": 0.11741
+      "baseline_rmse": 8.4156,
+      "gbdt_rmse": 7.9022,
+      "ensemble_rmse": 7.8968,
+      "baseline_logloss": 0.39448,
+      "gbdt_logloss": 0.37406,
+      "ensemble_logloss": 0.37293,
+      "baseline_brier": 0.12569,
+      "gbdt_brier": 0.11806,
+      "ensemble_brier": 0.11786
     },
     "overtime": {
-      "baseline_logloss": 0.15634,
-      "gbdt_logloss": 0.15531,
-      "ensemble_logloss": 0.15538,
-      "q4_baseline_logloss": 0.14375,
-      "q4_ensemble_logloss": 0.14162
+      "baseline_logloss": 0.15661,
+      "gbdt_logloss": 0.15552,
+      "ensemble_logloss": 0.15559,
+      "q4_baseline_logloss": 0.14329,
+      "q4_ensemble_logloss": 0.14132
     }
   },
   "q4_calibration": [
     {
       "bucket": "80-85%",
-      "ens_n": 12116,
-      "ens_pred": 0.8268,
-      "ens_actual": 0.8341,
-      "base_n": 12515,
+      "ens_n": 12890,
+      "ens_pred": 0.8269,
+      "ens_actual": 0.8303,
+      "base_n": 13296,
       "base_pred": 0.8236,
-      "base_actual": 0.8746
+      "base_actual": 0.8697
     },
     {
       "bucket": "85-90%",
-      "ens_n": 19281,
-      "ens_pred": 0.8768,
-      "ens_actual": 0.873,
-      "base_n": 15818,
+      "ens_n": 20428,
+      "ens_pred": 0.8767,
+      "ens_actual": 0.8698,
+      "base_n": 16766,
       "base_pred": 0.8762,
-      "base_actual": 0.9012
+      "base_actual": 0.8993
     },
     {
       "bucket": "90-93%",
-      "ens_n": 15873,
+      "ens_n": 16803,
       "ens_pred": 0.9155,
-      "ens_actual": 0.9098,
-      "base_n": 9707,
+      "ens_actual": 0.9075,
+      "base_n": 10277,
       "base_pred": 0.9152,
-      "base_actual": 0.9167
+      "base_actual": 0.9179
     },
     {
       "bucket": "93-96%",
-      "ens_n": 17086,
+      "ens_n": 18055,
       "ens_pred": 0.945,
       "ens_actual": 0.9315,
-      "base_n": 11513,
+      "base_n": 12128,
       "base_pred": 0.9454,
-      "base_actual": 0.9336
+      "base_actual": 0.935
     },
     {
       "bucket": "96%+",
-      "ens_n": 45357,
+      "ens_n": 47646,
       "ens_pred": 0.988,
-      "ens_actual": 0.9801,
-      "base_n": 42916,
+      "ens_actual": 0.9808,
+      "base_n": 45159,
       "base_pred": 0.9892,
-      "base_actual": 0.9794
+      "base_actual": 0.9799
     }
   ],
   "show_favs_trap_filter": {
     "baseline_85_90_all": {
-      "n": 15818,
-      "actual_win_rate": 0.9012
+      "n": 16766,
+      "actual_win_rate": 0.8993
     },
     "ensemble_strong_edge_plus3pct": {
-      "n": 10481,
-      "actual_win_rate": 0.9196
+      "n": 11104,
+      "actual_win_rate": 0.9164
     },
     "ensemble_ultra_conf_93plus": {
-      "n": 4601,
-      "actual_win_rate": 0.9344
+      "n": 4824,
+      "actual_win_rate": 0.9299
     },
     "ensemble_flagged_traps_minus3pct": {
-      "n": 1128,
-      "actual_win_rate": 0.8023
+      "n": 1207,
+      "actual_win_rate": 0.8078
     }
   },
   "other_markets": {
     "quarter_totals": {
-      "baseline_rmse": 6.3419,
-      "gbdt_rmse": 6.2041,
-      "ensemble_rmse": 6.2,
-      "baseline_logloss": 0.52367,
-      "gbdt_logloss": 0.50982,
-      "ensemble_logloss": 0.50906
+      "baseline_rmse": 6.3375,
+      "gbdt_rmse": 6.2037,
+      "ensemble_rmse": 6.1996,
+      "baseline_logloss": 0.52357,
+      "gbdt_logloss": 0.50973,
+      "ensemble_logloss": 0.50895
     },
     "quarter_spreads": {
-      "baseline_rmse": 6.0095,
-      "gbdt_rmse": 5.9185,
-      "ensemble_rmse": 5.9178,
-      "baseline_logloss": 0.51197,
-      "gbdt_logloss": 0.49799,
-      "ensemble_logloss": 0.49789
+      "baseline_rmse": 6.0066,
+      "gbdt_rmse": 5.9208,
+      "ensemble_rmse": 5.92,
+      "baseline_logloss": 0.51198,
+      "gbdt_logloss": 0.49854,
+      "ensemble_logloss": 0.49843
     },
     "game_spreads": {
-      "baseline_rmse": 9.7091,
-      "gbdt_rmse": 9.5494,
-      "ensemble_rmse": 9.5493,
-      "baseline_logloss": 0.53208,
-      "gbdt_logloss": 0.51605,
-      "ensemble_logloss": 0.516
+      "baseline_rmse": 9.744,
+      "gbdt_rmse": 9.5883,
+      "ensemble_rmse": 9.5882,
+      "baseline_logloss": 0.53306,
+      "gbdt_logloss": 0.5171,
+      "ensemble_logloss": 0.51706
     }
   }
 }

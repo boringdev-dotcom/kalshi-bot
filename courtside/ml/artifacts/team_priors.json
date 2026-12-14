@@ -1,213 +1,213 @@
 {
   "MIL": {
-    "total": 228.6647,
-    "q4_share": 0.2443,
-    "three_rate": 0.4851,
-    "fta_rate": 0.2508,
-    "games": 462.0
+    "total": 232.0943,
+    "q4_share": 0.2477,
+    "three_rate": 0.4753,
+    "fta_rate": 0.2552,
+    "games": 465.0
   },
   "BKN": {
-    "total": 227.2376,
-    "q4_share": 0.2352,
-    "three_rate": 0.4574,
-    "fta_rate": 0.2992,
-    "games": 439.0
+    "total": 224.5966,
+    "q4_share": 0.2364,
+    "three_rate": 0.466,
+    "fta_rate": 0.2882,
+    "games": 442.0
   },
   "LAL": {
-    "total": 223.1308,
-    "q4_share": 0.2552,
-    "three_rate": 0.444,
-    "fta_rate": 0.2943,
-    "games": 469.0
-  },
-  "GSW": {
-    "total": 219.8499,
-    "q4_share": 0.2405,
-    "three_rate": 0.4679,
-    "fta_rate": 0.2421,
-    "games": 478.0
-  },
-  "NYK": {
-    "total": 216.0634,
-    "q4_share": 0.2349,
-    "three_rate": 0.4518,
-    "fta_rate": 0.2401,
-    "games": 494.0
-  },
-  "BOS": {
-    "total": 212.2044,
-    "q4_share": 0.2345,
-    "three_rate": 0.4893,
-    "fta_rate": 0.2386,
-    "games": 513.0
-  },
-  "CHA": {
-    "total": 215.4246,
-    "q4_share": 0.2381,
-    "three_rate": 0.4748,
-    "fta_rate": 0.2391,
-    "games": 430.0
-  },
-  "IND": {
-    "total": 228.8697,
-    "q4_share": 0.238,
-    "three_rate": 0.4175,
-    "fta_rate": 0.2522,
-    "games": 473.0
-  },
-  "DET": {
-    "total": 212.3313,
-    "q4_share": 0.2474,
-    "three_rate": 0.4206,
-    "fta_rate": 0.2768,
-    "games": 451.0
-  },
-  "CHI": {
-    "total": 234.0031,
-    "q4_share": 0.2525,
-    "three_rate": 0.4198,
-    "fta_rate": 0.2571,
-    "games": 435.0
-  },
-  "TOR": {
-    "total": 222.0524,
-    "q4_share": 0.2423,
-    "three_rate": 0.3855,
-    "fta_rate": 0.3003,
-    "games": 444.0
-  },
-  "WAS": {
-    "total": 226.4119,
-    "q4_share": 0.2359,
-    "three_rate": 0.4083,
-    "fta_rate": 0.261,
-    "games": 431.0
-  },
-  "PHX": {
-    "total": 221.821,
-    "q4_share": 0.2307,
-    "three_rate": 0.4168,
-    "fta_rate": 0.2506,
-    "games": 463.0
-  },
-  "DEN": {
-    "total": 227.7411,
-    "q4_share": 0.2376,
-    "three_rate": 0.399,
-    "fta_rate": 0.2587,
-    "games": 487.0
-  },
-  "ATL": {
-    "total": 224.1467,
-    "q4_share": 0.235,
-    "three_rate": 0.4404,
-    "fta_rate": 0.2451,
-    "games": 448.0
-  },
-  "DAL": {
-    "total": 224.9703,
-    "q4_share": 0.2426,
-    "three_rate": 0.4292,
-    "fta_rate": 0.2627,
+    "total": 224.9059,
+    "q4_share": 0.2522,
+    "three_rate": 0.4383,
+    "fta_rate": 0.2932,
     "games": 471.0
   },
-  "MEM": {
-    "total": 222.6745,
-    "q4_share": 0.2464,
-    "three_rate": 0.4284,
-    "fta_rate": 0.2641,
-    "games": 455.0
-  },
-  "CLE": {
-    "total": 232.0121,
-    "q4_share": 0.2446,
-    "three_rate": 0.4378,
-    "fta_rate": 0.2713,
-    "games": 475.0
-  },
-  "MIN": {
-    "total": 222.566,
-    "q4_share": 0.2398,
-    "three_rate": 0.3914,
-    "fta_rate": 0.2643,
-    "games": 487.0
-  },
-  "HOU": {
-    "total": 225.7517,
-    "q4_share": 0.2523,
-    "three_rate": 0.3971,
-    "fta_rate": 0.2622,
-    "games": 445.0
-  },
-  "NOP": {
-    "total": 230.276,
-    "q4_share": 0.2536,
-    "three_rate": 0.4042,
-    "fta_rate": 0.3245,
-    "games": 443.0
-  },
-  "PHI": {
-    "total": 225.0387,
-    "q4_share": 0.2282,
-    "three_rate": 0.4068,
-    "fta_rate": 0.2565,
-    "games": 473.0
-  },
-  "SAS": {
-    "total": 223.0635,
-    "q4_share": 0.2472,
-    "three_rate": 0.4194,
-    "fta_rate": 0.2502,
-    "games": 457.0
-  },
-  "ORL": {
-    "total": 214.2853,
-    "q4_share": 0.2412,
-    "three_rate": 0.4433,
-    "fta_rate": 0.269,
-    "games": 449.0
-  },
-  "UTA": {
-    "total": 224.6119,
-    "q4_share": 0.2541,
-    "three_rate": 0.4339,
-    "fta_rate": 0.2916,
-    "games": 438.0
-  },
-  "OKC": {
-    "total": 225.2279,
-    "q4_share": 0.2403,
-    "three_rate": 0.4295,
-    "fta_rate": 0.2323,
+  "GSW": {
+    "total": 224.2,
+    "q4_share": 0.2465,
+    "three_rate": 0.4632,
+    "fta_rate": 0.2552,
     "games": 481.0
   },
+  "NYK": {
+    "total": 215.7478,
+    "q4_share": 0.2381,
+    "three_rate": 0.4588,
+    "fta_rate": 0.2518,
+    "games": 497.0
+  },
+  "BOS": {
+    "total": 210.5116,
+    "q4_share": 0.2323,
+    "three_rate": 0.4895,
+    "fta_rate": 0.235,
+    "games": 517.0
+  },
+  "CHA": {
+    "total": 214.0381,
+    "q4_share": 0.2385,
+    "three_rate": 0.4632,
+    "fta_rate": 0.25,
+    "games": 433.0
+  },
+  "IND": {
+    "total": 228.9403,
+    "q4_share": 0.2345,
+    "three_rate": 0.415,
+    "fta_rate": 0.257,
+    "games": 476.0
+  },
+  "DET": {
+    "total": 213.5773,
+    "q4_share": 0.2417,
+    "three_rate": 0.4147,
+    "fta_rate": 0.276,
+    "games": 454.0
+  },
+  "CHI": {
+    "total": 228.4901,
+    "q4_share": 0.2445,
+    "three_rate": 0.4232,
+    "fta_rate": 0.2503,
+    "games": 439.0
+  },
+  "TOR": {
+    "total": 224.7543,
+    "q4_share": 0.2436,
+    "three_rate": 0.3805,
+    "fta_rate": 0.3146,
+    "games": 447.0
+  },
+  "WAS": {
+    "total": 223.3047,
+    "q4_share": 0.2403,
+    "three_rate": 0.407,
+    "fta_rate": 0.2497,
+    "games": 435.0
+  },
+  "PHX": {
+    "total": 225.078,
+    "q4_share": 0.2362,
+    "three_rate": 0.3987,
+    "fta_rate": 0.2591,
+    "games": 466.0
+  },
+  "DEN": {
+    "total": 231.8952,
+    "q4_share": 0.2439,
+    "three_rate": 0.4046,
+    "fta_rate": 0.2543,
+    "games": 490.0
+  },
+  "ATL": {
+    "total": 222.5301,
+    "q4_share": 0.2283,
+    "three_rate": 0.4446,
+    "fta_rate": 0.2458,
+    "games": 451.0
+  },
+  "DAL": {
+    "total": 226.8084,
+    "q4_share": 0.2408,
+    "three_rate": 0.4316,
+    "fta_rate": 0.264,
+    "games": 473.0
+  },
+  "MEM": {
+    "total": 220.0992,
+    "q4_share": 0.2477,
+    "three_rate": 0.4358,
+    "fta_rate": 0.2522,
+    "games": 458.0
+  },
+  "CLE": {
+    "total": 229.5573,
+    "q4_share": 0.2522,
+    "three_rate": 0.4413,
+    "fta_rate": 0.2729,
+    "games": 479.0
+  },
+  "MIN": {
+    "total": 223.2852,
+    "q4_share": 0.2443,
+    "three_rate": 0.3846,
+    "fta_rate": 0.2792,
+    "games": 490.0
+  },
+  "HOU": {
+    "total": 226.8556,
+    "q4_share": 0.2495,
+    "three_rate": 0.3961,
+    "fta_rate": 0.2612,
+    "games": 448.0
+  },
+  "NOP": {
+    "total": 229.9539,
+    "q4_share": 0.2563,
+    "three_rate": 0.4005,
+    "fta_rate": 0.3251,
+    "games": 446.0
+  },
+  "PHI": {
+    "total": 221.4967,
+    "q4_share": 0.2213,
+    "three_rate": 0.4057,
+    "fta_rate": 0.2675,
+    "games": 476.0
+  },
+  "SAS": {
+    "total": 217.6004,
+    "q4_share": 0.2466,
+    "three_rate": 0.4263,
+    "fta_rate": 0.2482,
+    "games": 461.0
+  },
+  "ORL": {
+    "total": 214.6364,
+    "q4_share": 0.2417,
+    "three_rate": 0.4407,
+    "fta_rate": 0.2794,
+    "games": 452.0
+  },
+  "UTA": {
+    "total": 230.0312,
+    "q4_share": 0.2543,
+    "three_rate": 0.4279,
+    "fta_rate": 0.3002,
+    "games": 442.0
+  },
+  "OKC": {
+    "total": 225.7432,
+    "q4_share": 0.2427,
+    "three_rate": 0.415,
+    "fta_rate": 0.2462,
+    "games": 484.0
+  },
   "POR": {
-    "total": 222.3949,
-    "q4_share": 0.2304,
-    "three_rate": 0.4478,
-    "fta_rate": 0.2997,
-    "games": 436.0
+    "total": 221.6148,
+    "q4_share": 0.2353,
+    "three_rate": 0.4479,
+    "fta_rate": 0.2847,
+    "games": 440.0
   },
   "SAC": {
-    "total": 224.5319,
-    "q4_share": 0.2429,
-    "three_rate": 0.4183,
-    "fta_rate": 0.2671,
-    "games": 438.0
+    "total": 223.9178,
+    "q4_share": 0.2498,
+    "three_rate": 0.4072,
+    "fta_rate": 0.2732,
+    "games": 441.0
   },
   "LAC": {
-    "total": 223.3167,
-    "q4_share": 0.2463,
-    "three_rate": 0.4168,
-    "fta_rate": 0.2582,
-    "games": 449.0
+    "total": 221.2299,
+    "q4_share": 0.248,
+    "three_rate": 0.4116,
+    "fta_rate": 0.2705,
+    "games": 452.0
   },
   "MIA": {
-    "total": 235.5705,
-    "q4_share": 0.2478,
-    "three_rate": 0.4396,
-    "fta_rate": 0.2985,
-    "games": 480.0
+    "total": 233.819,
+    "q4_share": 0.2456,
+    "three_rate": 0.4446,
+    "fta_rate": 0.2867,
+    "games": 484.0
   },
   "LEB": {
     "total": 243.8333,

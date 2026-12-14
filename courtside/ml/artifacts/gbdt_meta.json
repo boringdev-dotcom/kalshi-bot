@@ -91,14 +91,14 @@
     "q_margin_val_rmse": 5.9228
   },
   "dataset_info": {
-    "n_games": 6899,
-    "n_samples": 523718,
+    "n_games": 6947,
+    "n_samples": 527299,
     "train_samples": 399515,
     "val_samples": 62411,
-    "test_samples": 61792,
+    "test_samples": 65373,
     "train_games": 5261,
     "val_games": 820,
-    "test_games": 818,
+    "test_games": 866,
     "ot_mean": 23.632,
     "ot_sd": 9.021,
     "ot_train_count": 269,
