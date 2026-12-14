@@ -1481,11 +1481,22 @@ class Engine:
             game = self.by_id.get(game_id)
             if game is None or game.state != "live":
                 return
+            snap_total, snap_period = game.total, game.period
             decision = await self.brain.decide_trade(game)
             game = self.by_id.get(game_id)
             if decision is None or game is None or game.state != "live":
                 return
             if decision.get("action") != "buy":
+                return
+            if game.total != snap_total or game.period != snap_period:
+                self._skip(
+                    game,
+                    Skip(
+                        "stale_score",
+                        f"Pass on {game.label}: score moved while Brain was deciding",
+                        f"Game moved from Q{snap_period} total {snap_total} to Q{game.period} total {game.total} while the Brain was deciding; skipping stale entry.",
+                    ),
+                )
                 return
 
             ticker = str(decision.get("ticker") or "").strip()
@@ -1520,7 +1531,20 @@ class Engine:
                 return
             limit_px = int(round(seen_ask))
 
-            # Execution integrity check on live orders: verify live millisecond Kalshi orderbook
+            # Execution integrity check: guard against stale quotes in both paper and live modes
+            cur_ask = rung.ask(side)
+            if cur_ask is not None and (cur_ask > limit_px + 2 or (limit_px - cur_ask) >= 4):
+                self._skip(
+                    game,
+                    Skip(
+                        "live_book_slip",
+                        f"Pass on {game.label}: book moved {limit_px}c -> {cur_ask}c",
+                        f"The Kalshi ask moved from {limit_px}c to {cur_ask}c while the Brain was deciding; skipping stale fill.",
+                    ),
+                )
+                return
+
+            # On live orders, also verify the millisecond Kalshi orderbook directly
             if self.settings["trading_mode"] == "live" and not game.simulated:
                 live_bid, live_ask = await self._live_quote(ticker, side)
                 if live_ask is None:

@@ -169,3 +169,63 @@ def test_autonomous_brain_watch_executes_sell_directly_without_python_overrides(
     asyncio.run(engine._ask_about_bet(pos["id"], "Routine check."))
     assert engine.positions_api() == []
     assert engine.trades_api()[0]["exit_price"] == 70
+
+
+def test_autonomous_scan_skips_when_score_moves_during_llm_call():
+    engine = make_engine()
+    g = _game_with_board()
+    engine.games, engine.by_id = [g], {g.id: g}
+
+    class SlowScoreMoveBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            # Score changes while the LLM is thinking -> must abort stale thesis!
+            game.away.score += 3
+            return {
+                "action": "buy",
+                "ticker": "KXNBA2QTOTAL-GSWCLE-56",
+                "side": "over",
+                "stake_dollars": 15.0,
+                "confidence": 0.72,
+                "reasoning": "Q2 Over 55.5 looked good before the 3-pointer.",
+                "_markets": {"KXNBA2QTOTAL-GSWCLE-56:over": {"ask_cents": 66, "apollo_p_win": 0.72, "net_ev_cents": 4.4}},
+                "_memory_ids": [],
+                "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = SlowScoreMoveBrain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert engine.positions_api() == []
+
+
+def test_autonomous_scan_skips_when_ask_drops_adversely_in_paper_mode():
+    engine = make_engine()
+    g = _game_with_board()
+    engine.games, engine.by_id = [g], {g.id: g}
+    rung = g.quarter_markets["q2"]["total"][0]
+
+    class AdverseDropBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            # Ask collapses from 66c to 36c while LLM was thinking -> must skip adverse fill!
+            rung.yes_ask = 36
+            rung.yes_bid = 34
+            return {
+                "action": "buy",
+                "ticker": "KXNBA2QTOTAL-GSWCLE-56",
+                "side": "over",
+                "stake_dollars": 15.0,
+                "confidence": 0.72,
+                "reasoning": "Thought ask was 66c.",
+                "_markets": {"KXNBA2QTOTAL-GSWCLE-56:over": {"ask_cents": 66, "apollo_p_win": 0.72, "net_ev_cents": 4.4}},
+                "_memory_ids": [],
+                "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = AdverseDropBrain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert engine.positions_api() == []

@@ -403,8 +403,15 @@ class Brain:
                 log.warning("OpenRouter %s returned invalid JSON for watch review", self.cfg.nba_llm_model)
                 return None
             return out
+        except httpx.HTTPStatusError as exc:
+            detail = (exc.response.text or "")[:160].replace("\n", " ")
+            log.warning(
+                "OpenRouter %s failed (HTTP %d: %s); falling back",
+                self.cfg.nba_llm_model, exc.response.status_code, detail,
+            )
+            return None
         except Exception as exc:
-            log.warning("OpenRouter %s watch review failed (%s); falling back", self.cfg.nba_llm_model, type(exc).__name__)
+            log.warning("OpenRouter %s failed (%s); falling back", self.cfg.nba_llm_model, type(exc).__name__)
             return None
 
     async def _openrouter_stream(
@@ -577,8 +584,10 @@ class Brain:
             user_msg += f"\n\n[latest play-by-play ({game.away.abbr}-{game.home.abbr})]\n{recent_plays}"
 
         out: Optional[dict[str, Any]] = None
+        used_openrouter = False
         if self.cfg.has_openrouter:
             out = await self._openrouter_json(AUTONOMOUS_TRADE_SYSTEM, user_msg, AUTONOMOUS_TRADE_SCHEMA, timeout=25.0)
+            used_openrouter = out is not None
         if out is None and self.available:
             try:
                 resp = await asyncio.wait_for(
@@ -608,7 +617,7 @@ class Brain:
         out["reasoning"] = " ".join(str(out["reasoning"]).split())
         out["_markets"] = {f"{m['ticker']}:{m['side']}": m for m in markets}
         out["_memory_ids"] = [m["id"] for m in recalled]
-        out["_reviewer"] = "GPT-5.6 Sol" if self.cfg.has_openrouter else "Claude"
+        out["_reviewer"] = "GPT-5.6 Sol" if used_openrouter else "Claude"
         return out
 
     # ---------------------------------------------------------- pre-trade review
