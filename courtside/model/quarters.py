@@ -108,9 +108,17 @@ def p_no(rung: Rung, game: Game, q: int, proj: Optional[dict[str, float]]) -> fl
         home_pts, away_pts = game.quarter_points(q)
         if home_pts + away_pts > rung.strike:
             return 0.0
-        return _phi((rung.strike - proj["total_mean"]) / proj["total_sd"])
-    sign = 1.0 if rung.team == game.home.abbr else -1.0
-    return _phi((rung.strike - sign * proj["margin_mean"]) / proj["margin_sd"])
+        raw_p = _phi((rung.strike - proj["total_mean"]) / proj["total_sd"])
+        family = "q_total"
+    else:
+        sign = 1.0 if rung.team == game.home.abbr else -1.0
+        raw_p = _phi((rung.strike - sign * proj["margin_mean"]) / proj["margin_sd"])
+        family = "game_spread" if q == 0 else "q_spread"
+    pred = getattr(game, "ml_pred", None)
+    if pred is not None and (q == 0 or (game.quarter_status(q) == "live" and pred.q_period == q)):
+        from ..ml.predictor import get_predictor
+        return get_predictor().calibrate_prob(family, raw_p)
+    return raw_p
 
 
 def project_game_margin(game: Game) -> Optional[dict[str, float]]:

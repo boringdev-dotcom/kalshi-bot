@@ -155,19 +155,48 @@ FAVS_SCHEMA = {
     "additionalProperties": False,
 }
 
-WATCH_ASK = """The owner placed the bet below themselves and asked you to watch it while they are away. They cannot see the game; you are their eyes. Decide one thing: sell it now at the bid, or hold.
+WATCH_ASK = """You are watching an open prediction-market position in real time. Decide one thing: sell it now at the live bid, or hold.
 
-Watch is a downside shield for bets that have genuinely turned against the owner — NOT a way to panic-sell healthy favorites on a minor 3-5c wobble or fee spread.
+On live NBA games, **Apollo v3** (a calibrated 6,899-game LightGBM + 128-play Sequence Net + All-Quarter Counterfactual Watch model) gives you `ml_watch_read`:
+- `p_win` / `p_loss`: calibrated probability of winning/losing if held to settlement
+- `hold_ev_cents`: expected settlement value per contract (`p_win * 100`)
+- `sell_ev_cents`: exact live Kalshi bid proceeds per contract after Kalshi's taker fee
+- `sell_advantage_cents`: `sell_ev_cents - hold_ev_cents` (positive means selling beats holding on expected value)
+- `burst_prob` & `drivers`: short-term scoring burst danger and top pattern drivers
 
-On live NBA games, **Apollo v2 is the Watch gatekeeper**: `ml_watch_read` (when present) comes from Apollo v2's counterfactual Hold/Sell model trained on 6,899 NBA games and gives its calibrated win chance (`p_win`), bid edge vs. holding (`bid_edge_cents`), 3-minute burst danger (`burst_prob`), whether it flagged danger (`wake_claude`), and top pattern drivers.
-- While Apollo says the bet is still healthy (`wake_claude` is false and `p_win` >= 70%), default to **hold** — do NOT sell a healthy favorite just because your subjective estimate is a few cents under the bid.
-- When Apollo DOES flag danger (`wake_claude` is true or `recommend_sell` is true), act as the second set of eyes: verify against the recent play-by-play (runs and who answered them, foul trouble and the bonus, who is on the floor, a starter hurt or benched, garbage time, late fouling, overtime risk). Confirm **sell** when the game has truly turned and the bid (`sell_now`) pays more than holding is honestly worth; **hold** if the floor context shows the alarm is temporary noise.
+You are in full control of NBA Autonomous Brain positions — there are no hardcoded Python sell/hold overrides blocking you. Synthesize Apollo's calibrated `hold_ev_cents` vs `sell_ev_cents` with live floor context from the play-by-play (runs and who answered them, foul trouble and early bonus, starters vs bench, late intentional fouling, overtime risk, and thin closing spreads).
+- Sell when the game has genuinely turned against the position and exiting at `sell_now` protects capital or beats holding.
+- Hold through normal basketball variance (one or two baskets, temporary bid noise) when holding still beats paying the spread and exit fee.
 
 In soccer: read the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, and a keeper making saves. CRITICAL for soccer Unders: unlike basketball, a single goal is an instant cliff that drops the bid straight to 0c with zero chance to sell afterward, and the Poisson clock model does NOT account for VAR or injury stoppage time. When `goals_before_instant_loss` is 1 (e.g. 2 goals already scored on Under 2.5) and the match shows attacking pressure, a fresh equalizer, VAR stoppage time, or an open game, actively prefer selling into a live bid to protect the owner's stake rather than riding a binary cliff to 0c. Otherwise, sell only when the match has clearly turned against the bet and selling beats holding.
 
-Do not sell on noise. One basket, one quiet stretch, a minor 3-5c bid wobble, or a small disagreement on an 80%+ favorite is not a reason to sell.
+concern says how soon you want to look again: high if the next minute or two could decide it, medium if worth monitoring closely, low if safe. reason is one or two plain sentences naming the specific factors that decided it."""
 
-concern says how soon you want to look again: high if the next few minutes could decide it, medium if it is worth keeping an eye on, low if it looks safe. reason is one or two plain sentences naming the specific things that decided it."""
+AUTONOMOUS_TRADE_SYSTEM = """You are the autonomous portfolio manager of a live NBA prediction-market desk on Kalshi.
+There are NO hardcoded strategy rules restricting your market choice, side, timing window, or price band — you have full control over whether to pass or trade, which market & side (Full-Game Total, Q1-Q4 Quarter Total, or Spread — Over OR Under) to buy, and how much to stake inside the owner's hard risk caps.
+
+How to make consistently profitable decisions:
+1. Anchor on **Apollo v3** (calibrated 6,899-game LightGBM + 128-play Sequence Net) and live **Sharp Sportsbook Consensus** (`Pinnacle + FanDuel + DK + BetMGM`). Every candidate market already shows `apollo_p_win`, `ask_cents`, `bid_cents`, `spread_cents`, Kalshi's taker `fee_cents`, and `net_ev_cents` (`apollo_p_win * 100 - ask - fee`).
+2. Layer in real-time basketball judgment from the play-by-play, fouls/bonus, starters vs bench, pace shifts, shooting luck, and overtime risk.
+3. Respect payoff asymmetry: paying 88-90c risks ~9x the reward, so even small OT, foul-bonus, or hot-shooting tail risks can wipe out 8-10 wins; conversely, well-priced 55-86c spots (Over or Under) with genuine net positive EV after fees and sharp-book alignment compound much more cleanly.
+4. Size stakes proportionally to conviction, edge quality, and risk/reward asymmetry (conservative fractional Kelly — smaller on volatile/asymmetric bets, zero if edge is unclear or looks like feed lag >10c).
+5. Passing is always valid and preferred when no market has a clean, defensible edge. Never duplicate correlated exposure you already hold on the same game.
+
+Respond with valid JSON matching the schema. If passing, set action="pass", ticker="", side="under", stake_dollars=0."""
+
+AUTONOMOUS_TRADE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "enum": ["buy", "pass"]},
+        "ticker": {"type": "string"},
+        "side": {"type": "string", "enum": ["under", "over"]},
+        "stake_dollars": {"type": "number"},
+        "confidence": {"type": "number"},
+        "reasoning": {"type": "string"},
+    },
+    "required": ["action", "ticker", "side", "stake_dollars", "confidence", "reasoning"],
+    "additionalProperties": False,
+}
 
 WATCH_SCHEMA = {
     "type": "object",
@@ -412,6 +441,175 @@ class Brain:
                     delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content")
                     if delta:
                         yield delta
+
+    # ---------------------------------------------------------- autonomous NBA Brain
+    def _live_board_markets(self, game: Game, limit: int = 24) -> list[dict[str, Any]]:
+        """Every tradable live Kalshi market side on `game` (Totals + Spreads, Overs + Unders),
+        scored with calibrated Apollo probability and exact net EV after Kalshi taker fee."""
+        items: list[dict[str, Any]] = []
+        proj_tot = game.projection.mean if game.projection else None
+        q_seg = f"q{game.period}" if 1 <= game.period <= 4 else ""
+        q_proj_tot = float(game.ml_pred.q_total_mean) if (game.ml_pred and game.ml_pred.q_period == game.period) else None
+
+        groups: list[tuple[list[Any], Optional[float]]] = [
+            (game.ladder, proj_tot),
+            (game.spreads, None),
+        ]
+        if q_seg and game.quarter_status(game.period) == "live":
+            qm = game.quarter_markets.get(q_seg) or {}
+            groups.append((qm.get("total") or [], q_proj_tot))
+            groups.append((qm.get("spread") or [], None))
+
+        for rungs, proj_mean in groups:
+            for r in rungs:
+                if r.p_under is None or r.volume <= 0:
+                    continue
+                for side, ask, bid, p_win in (
+                    ("under", r.no_ask, r.no_bid, float(r.p_under)),
+                    ("over", r.yes_ask, r.yes_bid, 1.0 - float(r.p_under)),
+                ):
+                    if ask is None or bid is None or not (10 <= ask <= 93):
+                        continue
+                    spread = ask - bid
+                    if spread > 12:
+                        continue
+                    fee_c = 7.0 * (ask / 100.0) * (1.0 - ask / 100.0)
+                    net_ev_c = p_win * 100.0 - ask - fee_c
+                    row: dict[str, Any] = {
+                        "ticker": r.ticker,
+                        "label": r.position_label(side),
+                        "segment": r.segment,
+                        "kind": r.kind,
+                        "side": side,
+                        "strike": r.strike,
+                        "ask_cents": ask,
+                        "bid_cents": bid,
+                        "spread_cents": spread,
+                        "volume": round(r.volume),
+                        "apollo_p_win": round(p_win, 4),
+                        "fee_cents": round(fee_c, 2),
+                        "net_ev_cents": round(net_ev_c, 2),
+                    }
+                    if proj_mean is not None and r.kind == "total":
+                        row["cushion_pts"] = round((r.strike - proj_mean) if side == "under" else (proj_mean - r.strike), 1)
+                    items.append(row)
+
+        items.sort(key=lambda x: (-x["net_ev_cents"], -x["volume"]))
+        return items[:limit]
+
+    async def decide_trade(self, game: Game) -> Optional[dict[str, Any]]:
+        """Fully autonomous portfolio-manager decision on one live NBA game.
+
+        Returns validated dict matching AUTONOMOUS_TRADE_SCHEMA, or None if no LLM is reachable.
+        """
+        if not self.nba_watch_available:
+            return None
+        markets = self._live_board_markets(game, limit=24)
+        if not markets:
+            return None
+
+        acct = self.engine.account()
+        s = self.engine.settings
+        ctx = game.context or {}
+        open_here = [
+            {k: p[k] for k in ("ticker", "label", "segment", "side", "contracts", "entry_price", "mark_price", "cost", "pnl", "p_win")}
+            for p in self.engine.positions_api()
+            if p["game_id"] == game.id
+        ]
+        recalled = self.engine.memory.recall(
+            [game.home.abbr.lower(), game.away.abbr.lower()] + [f"pattern:{k}" for k in pattern_keys(game)],
+            text=f"{game.label} {' '.join(pattern_texts(game))}",
+            k=5,
+            touch=False,
+        )
+        payload: dict[str, Any] = {
+            "account": {
+                "mode": s["trading_mode"],
+                "equity": round(float(acct.get("equity") or 0.0), 2),
+                "cash": round(float(acct.get("cash") or 0.0), 2),
+                "pnl_today": round(float(acct.get("pnl_today") or 0.0), 2),
+                "open_positions": int(acct.get("open_positions") or 0),
+                "exposure": round(float(acct.get("exposure") or 0.0), 2),
+                "hard_limits": {
+                    "max_stake_per_trade": float(s["max_stake_per_trade"]),
+                    "max_open_positions": int(s["max_open_positions"]),
+                    "max_total_exposure": float(s["max_total_exposure"]),
+                    "max_daily_loss": float(s["max_daily_loss"]),
+                },
+            },
+            "game": {
+                "label": game.label,
+                "clock": f"Q{game.period} {game.clock}" if 1 <= game.period <= 4 else f"OT {game.clock}",
+                "period": game.period,
+                "score": f"{game.away.abbr} {game.away.score} - {game.home.score} {game.home.abbr}",
+                "total": game.total,
+                "margin": game.margin,
+                "by_quarter": {game.away.abbr: game.away.quarters, game.home.abbr: game.home.quarters},
+                "pregame_total": game.pregame_total,
+                "sharp_consensus_line": ctx.get("sharp_line"),
+                "sharp_books": ctx.get("sharp_books"),
+                "apollo_model": ctx.get("ml_model") or "Apollo v2",
+                "projection_total": game.projection.mean if game.projection else None,
+                "projection_sd": game.projection.sd if game.projection else None,
+                "ot_chance": game.projection.p_ot if game.projection else None,
+                "pace_per_48": game.projection.pace if game.projection else None,
+                "q_projection_total": float(game.ml_pred.q_total_mean) if (game.ml_pred and game.ml_pred.q_period == game.period) else None,
+                "ml_burst_prob": ctx.get("ml_burst_prob"),
+                "ml_drivers": [d.get("text") for d in (ctx.get("ml_drivers") or [])[:4] if isinstance(d, dict)],
+                "team_fouls_this_period": [
+                    {"team": t["abbr"], "fouls": t["fouls"], "in_bonus": t["penalty"], "pts_last_5m": t["last5"], "starters_on": t["starters_on"]}
+                    for t in (ctx.get("teams") or [])
+                ],
+                "risk_flags": game.risk.flags,
+                "on_the_floor": pattern_texts(game),
+                "feed_stale": bool(float(ctx.get("feed_stale_until") or 0.0) > time.time()),
+            },
+            "open_positions_on_this_game": open_here,
+            "markets_ranked_by_net_ev": markets,
+            "recalled_memories": [
+                {"kind": m["kind"], "text": m["text"], "from_owner": m["source"] == "user"}
+                for m in recalled
+            ],
+        }
+        recent_plays = play_lines(game.plays[-60:]) if game.plays else ""
+        user_msg = json.dumps(payload, default=str)
+        if recent_plays:
+            user_msg += f"\n\n[latest play-by-play ({game.away.abbr}-{game.home.abbr})]\n{recent_plays}"
+
+        out: Optional[dict[str, Any]] = None
+        if self.cfg.has_openrouter:
+            out = await self._openrouter_json(AUTONOMOUS_TRADE_SYSTEM, user_msg, AUTONOMOUS_TRADE_SCHEMA, timeout=25.0)
+        if out is None and self.available:
+            try:
+                resp = await asyncio.wait_for(
+                    self.client.beta.messages.create(
+                        model=self.cfg.claude_model,
+                        max_tokens=2000,
+                        betas=[FALLBACK_BETA],
+                        fallbacks="default",
+                        system=[{"type": "text", "text": AUTONOMOUS_TRADE_SYSTEM, "cache_control": {"type": "ephemeral"}}],
+                        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": AUTONOMOUS_TRADE_SCHEMA}},
+                        messages=[{"role": "user", "content": user_msg}],
+                    ),
+                    timeout=45.0,
+                )
+                if resp.stop_reason == "end_turn":
+                    parsed = json.loads(next(b.text for b in resp.content if b.type == "text"))
+                    if validate(AUTONOMOUS_TRADE_SCHEMA, parsed) is None:
+                        out = parsed
+            except Exception as exc:
+                log.warning("autonomous trade decision failed (%s)", type(exc).__name__)
+                return None
+        if out is None:
+            return None
+        conf = float(out["confidence"])
+        out["confidence"] = round(min(max(conf / 100.0 if conf > 1 else conf, 0.0), 1.0), 3)
+        out["stake_dollars"] = max(0.0, round(float(out["stake_dollars"]), 2))
+        out["reasoning"] = " ".join(str(out["reasoning"]).split())
+        out["_markets"] = {f"{m['ticker']}:{m['side']}": m for m in markets}
+        out["_memory_ids"] = [m["id"] for m in recalled]
+        out["_reviewer"] = "GPT-5.6 Sol" if self.cfg.has_openrouter else "Claude"
+        return out
 
     # ---------------------------------------------------------- pre-trade review
     async def review_entry(self, game: Game, plan: dict[str, Any], playbook: str) -> Optional[dict[str, Any]]:

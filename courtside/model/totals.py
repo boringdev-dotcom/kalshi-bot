@@ -211,17 +211,20 @@ def _rank(level: str) -> int:
     return {"low": 0, "medium": 1, "high": 2}[level]
 
 
-def price_ladder(game: Game, dist: Optional[TotalDist]) -> None:
+def price_ladder(game: Game, dist: Optional[TotalDist], predictor: Any = None) -> None:
     """Fill model probability and edge on every rung in place."""
     for r in game.ladder:
-        _price_rung(r, game, dist)
+        _price_rung(r, game, dist, predictor=predictor)
 
 
-def _price_rung(r: Rung, game: Game, dist: Optional[TotalDist]) -> None:
+def _price_rung(r: Rung, game: Game, dist: Optional[TotalDist], predictor: Any = None) -> None:
     if dist is None:
         r.p_under = 1.0 if game.total < r.strike else 0.0
     else:
-        r.p_under = round(dist.p_under(r.strike), 4)
+        raw_p = dist.p_under(r.strike)
+        if predictor is not None and game.ml_pred is not None:
+            raw_p = predictor.calibrate_prob("game_total", raw_p)
+        r.p_under = round(raw_p, 4)
     r.edge_under = round(r.p_under - r.no_ask / 100.0, 4) if r.no_ask else None
     r.edge_over = round((1 - r.p_under) - r.yes_ask / 100.0, 4) if r.yes_ask else None
 
@@ -288,20 +291,21 @@ def refresh_game(game: Game) -> Optional[TotalDist]:
     from ..ml.predictor import MODEL_NAME, get_predictor
     from .quarters import price_game_spreads, refresh_quarters  # here to avoid a circular import
 
-    pred = get_predictor().predict_game(game)
+    predictor = get_predictor()
+    pred = predictor.predict_game(game)
     game.ml_pred = pred
     if pred is not None:
         dist = ml_distribution(game, pred)
         if game.context is None:
             game.context = {"source": "ml", "notes": [], "teams": [], "players": [], "out": []}
-        game.context["ml_model"] = MODEL_NAME
+        game.context["ml_model"] = predictor.model_name
         game.context["ml_drivers"] = pred.drivers
         game.context["ml_burst_prob"] = round(pred.burst_prob, 3)
     else:
         dist = game_distribution(game)
     game.projection = dist.projection() if dist else None
     game.risk = assess_risk(game, dist)
-    price_ladder(game, dist)
+    price_ladder(game, dist, predictor=predictor)
     price_game_spreads(game)
     refresh_quarters(game)
     return dist

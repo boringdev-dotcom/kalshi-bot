@@ -74,7 +74,33 @@ WATCH_FEATURE_NAMES: list[str] = [
     "poss_rate_last_5m",
     "pts_per_shot_last_5m",
     "three_luck_last_5m",
+    "period",
 ]
+
+
+def _load_calibrator(out_dir: Path) -> dict[str, Any]:
+    path = out_dir / "calibration.json"
+    if not path.exists():
+        return {}
+    try:
+        return (json.loads(path.read_text())).get("families") or {}
+    except Exception:
+        return {}
+
+
+def _cal_p(raw_p: float, family: str, cal: dict[str, Any]) -> float:
+    params = cal.get(family)
+    if not params:
+        return raw_p
+    pc = min(max(raw_p, 1e-4), 1.0 - 1e-4)
+    p_platt = float(expit(float(params["a"]) * float(logit(pc)) + float(params["b"])))
+    w_iso = float(params.get("w_iso", 0.0))
+    if w_iso > 0.0 and params.get("iso_x") and params.get("iso_y"):
+        p_iso = float(np.interp(pc, params["iso_x"], params["iso_y"]))
+        out = (1.0 - w_iso) * p_platt + w_iso * p_iso
+    else:
+        out = p_platt
+    return min(max(out, 1e-4), 1.0 - 1e-4)
 
 
 def _phi(x: float) -> float:
@@ -113,11 +139,17 @@ def _build_watch_trajectories(
     qt_sd: np.ndarray,
     ot_mean: float,
     ot_sd: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Generate realistic historical watched-bet trajectories for full-game totals, spreads & Q4 totals.
+    cal: dict[str, Any] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Generate realistic historical watched-bet trajectories across ALL 4 quarters + full-game.
 
-    Returns (W_X, y_lost, sell_edge_cents, split_arr, bet_id_arr, bid_cents_arr)
+    Covers Q1, Q2, Q3, Q4 totals (Overs & Unders), full-game totals (Overs & Unders), and spreads
+    across the full 55%-95% entry probability band so the trained Watch model never extrapolates
+    out-of-distribution on early quarters or mid-priced bets.
+
+    Returns (W_X, y_lost, sell_edge_cents, split_arr, bet_id_arr, bid_cents_arr, seg_code_arr)
     """
+    cal = cal or {}
     gidx = meta["game_idx"]
     split = meta["split"]
     period = meta["period"]
@@ -160,48 +192,62 @@ def _build_watch_trajectories(
     splits: list[int] = []
     bet_ids: list[int] = []
     bids: list[int] = []
+    seg_codes: list[int] = []  # 0=FG, 1=Q1, 2=Q2, 3=Q3, 4=Q4
     bet_counter = 0
 
     for a, b in zip(starts, ends):
         sp = int(split[a])
-        entry_specs: list[tuple[int, str, bool, float, float]] = []
+        # (entry_idx, end_idx, kind, is_under, strike, final_val, seg_code)
+        entry_specs: list[tuple[int, int, str, bool, float, float, int]] = []
 
-        q4_indices = [i for i in range(a, b) if period[i] == 4]
-        q3_indices = [i for i in range(a, b) if period[i] == 3]
+        q_indices_map = {q: [i for i in range(a, b) if int(period[i]) == q] for q in (1, 2, 3, 4)}
+        q4_indices = q_indices_map[4]
+        q3_indices = q_indices_map[3]
 
-        if len(q4_indices) >= 12:
-            for frac in (0.15, 0.40):
+        # 1. ALL 4 QUARTERS (Q1, Q2, Q3, Q4): both Unders & Overs across 60%-92% entry probabilities!
+        for q in (1, 2, 3, 4):
+            qi = q_indices_map[q]
+            if len(qi) < 8:
+                continue
+            q_end = qi[-1] + 1
+            for frac, z in ((0.25, 1.05), (0.45, 0.65), (0.35, -0.85)):
+                ei_q = qi[int(len(qi) * frac)]
+                if secs_q[ei_q] < 150.0:
+                    continue
+                q_mu = q_pts[ei_q] + qt_mu[ei_q]
+                is_u = z > 0
+                q_strike = round((q_mu + z * qt_sd[ei_q]) * 2.0) / 2.0 + 0.5
+                if q_strike > q_pts[ei_q] + 1.5:
+                    entry_specs.append((ei_q, q_end, "q_total", is_u, q_strike, float(q_final_tot[ei_q]), q))
+
+        # 2. Full-Game Totals (Q2, Q3, Q4 entries across 60%-92% Unders & Overs)
+        if len(q4_indices) >= 10:
+            for frac, z in ((0.15, 1.15), (0.40, 0.75), (0.25, -0.95)):
                 ei = q4_indices[int(len(q4_indices) * frac)]
                 if secs_g[ei] < 180.0:
                     continue
                 mu_tot = cur_tot[ei] + ens_mu[ei]
-                strike = round((mu_tot + 1.15 * ens_sd[ei]) * 2.0) / 2.0 + 0.5
-                entry_specs.append((ei, "game_total", True, strike, float(final_tot[ei])))
-                strike_o = round((mu_tot - 1.15 * ens_sd[ei]) * 2.0) / 2.0 + 0.5
-                if strike_o > cur_tot[ei] + 2:
-                    entry_specs.append((ei, "game_total", False, strike_o, float(final_tot[ei])))
+                is_u = z > 0
+                strike = round((mu_tot + z * ens_sd[ei]) * 2.0) / 2.0 + 0.5
+                if strike > cur_tot[ei] + 2.0:
+                    entry_specs.append((ei, b, "game_total", is_u, strike, float(final_tot[ei]), 0))
 
-            ei_q = q4_indices[int(len(q4_indices) * 0.20)]
-            if secs_q[ei_q] >= 240.0:
-                q_mu = q_pts[ei_q] + qt_mu[ei_q]
-                q_strike = round((q_mu + 1.15 * qt_sd[ei_q]) * 2.0) / 2.0 + 0.5
-                entry_specs.append((ei_q, "q_total", True, q_strike, float(q_final_tot[ei_q])))
-
+        # 3. Full-Game Spreads (Q3/Q4 entries)
         if len(q3_indices) >= 5 and len(q4_indices) >= 8:
             ei_s = q3_indices[len(q3_indices) // 2]
             m_mu = cur_m[ei_s] + gm_mu[ei_s]
-            sp_strike = round((m_mu - 1.15 * gm_sd[ei_s]) * 2.0) / 2.0 + 0.5
-            entry_specs.append((ei_s, "game_spread", False, sp_strike, float(final_m[ei_s])))
+            sp_strike = round((m_mu - 1.05 * gm_sd[ei_s]) * 2.0) / 2.0 + 0.5
+            entry_specs.append((ei_s, b, "game_spread", False, sp_strike, float(final_m[ei_s]), 0))
 
-        for ei, kind, is_under, strike, final_val in entry_specs:
+        for ei, end_idx, kind, is_under, strike, final_val, seg_code in entry_specs:
             won = (final_val < strike) if is_under else (final_val > strike)
-            end_idx = q4_indices[-1] + 1 if kind == "q_total" else b
 
             p_hist: list[float] = []
             bid_hist: list[int] = []
             for j in range(ei, end_idx):
                 if kind == "game_total":
-                    p_u = _game_total_p_under(cur_tot[j], ens_mu[j], ens_sd[j], ens_p_ot[j], ot_mean, ot_sd, strike)
+                    p_u_raw = _game_total_p_under(cur_tot[j], ens_mu[j], ens_sd[j], ens_p_ot[j], ot_mean, ot_sd, strike)
+                    p_u = _cal_p(p_u_raw, "game_total", cal)
                     p_now = p_u if is_under else (1.0 - p_u)
                     p_base_u = _baseline_game_p_under(cur_tot[j], secs_g[j], cur_m[j], int(period[j]), pre_tot[j], strike)
                     p_base = p_base_u if is_under else (1.0 - p_base_u)
@@ -210,11 +256,13 @@ def _build_watch_trajectories(
                     if q_pts[j] > strike:
                         p_u = 0.0
                     else:
-                        p_u = _phi((strike - (q_pts[j] + qt_mu[j])) / max(qt_sd[j], 0.35))
+                        p_u_raw = _phi((strike - (q_pts[j] + qt_mu[j])) / max(qt_sd[j], 0.35))
+                        p_u = _cal_p(p_u_raw, "q_total", cal)
                     p_now = p_u if is_under else (1.0 - p_u)
                     p_mkt = p_now
                 else:  # game_spread (YES = final_margin > strike)
-                    p_no_v = _phi((strike - (cur_m[j] + gm_mu[j])) / max(gm_sd[j], 0.35))
+                    p_no_raw = _phi((strike - (cur_m[j] + gm_mu[j])) / max(gm_sd[j], 0.35))
+                    p_no_v = _cal_p(p_no_raw, "game_spread", cal)
                     p_now = 1.0 - p_no_v
                     p_mkt = p_now
 
@@ -224,7 +272,7 @@ def _build_watch_trajectories(
             if len(p_hist) < 4:
                 continue
             p_entry = p_hist[0]
-            if not (0.78 <= p_entry <= 0.95):
+            if not (0.55 <= p_entry <= 0.95):
                 continue
 
             bet_counter += 1
@@ -293,12 +341,14 @@ def _build_watch_trajectories(
                     float(X[j, idx_pr5]),
                     float(X[j, idx_pps5]),
                     float(X[j, idx_3l5]),
+                    float(period[j]),
                 ])
                 y_lost.append(0 if won else 1)
                 sell_adv.append(sell_val - hold_val)
                 splits.append(sp)
                 bet_ids.append(bet_counter)
                 bids.append(bid)
+                seg_codes.append(seg_code)
 
     return (
         np.asarray(rows, dtype=np.float32),
@@ -307,6 +357,7 @@ def _build_watch_trajectories(
         np.asarray(splits, dtype=np.int8),
         np.asarray(bet_ids, dtype=np.int32),
         np.asarray(bids, dtype=np.int16),
+        np.asarray(seg_codes, dtype=np.int8),
     )
 
 
@@ -396,8 +447,9 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
     qt_mu = seq_z["ens_qt_mu"] if "ens_qt_mu" in seq_z.files else gbdt_z["qt_mu"]
     qt_sd = seq_z["ens_qt_sd"] if "ens_qt_sd" in seq_z.files else gbdt_z["qt_sd"]
 
-    print("[watch] Simulating historical watched-bet trajectories...", flush=True)
-    W_X, y_lost, sell_adv, splits, bet_ids, bids = _build_watch_trajectories(
+    cal = _load_calibrator(out_dir)
+    print(f"[watch] Simulating historical watched-bet trajectories across Q1-Q4 + FG (calibrated={bool(cal)})...", flush=True)
+    W_X, y_lost, sell_adv, splits, bet_ids, bids, seg_codes = _build_watch_trajectories(
         X,
         meta,
         seq_z["ens_mu"],
@@ -410,6 +462,7 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
         qt_sd,
         float(info["ot_mean"]),
         float(info["ot_sd"]),
+        cal=cal,
     )
 
     tr = splits == 0
@@ -488,9 +541,24 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
         confirm_steps=best_direct["confirm_steps"],
     )
 
+    by_segment: dict[str, Any] = {}
+    for code, name in ((0, "FG"), (1, "Q1"), (2, "Q2"), (3, "Q3"), (4, "Q4")):
+        m = te & (seg_codes == code)
+        if int(m.sum()) == 0:
+            continue
+        m_rel = seg_codes[te] == code
+        by_segment[name] = _simulate_watch_policy(
+            p_loss_te[m_rel], bids[m], y_lost[m], bet_ids[m], W_X[m, 1],
+            edge_cents=best_direct["edge_cents"],
+            min_loss_prob=best_direct["min_loss_prob"],
+            confirm_steps=best_direct["confirm_steps"],
+        )
+
     out_meta = {
+        "version": "apollo_v3",
         "feature_names": WATCH_FEATURE_NAMES,
         "anchored_to_p_now": True,
+        "calibrated_inputs": bool(cal),
         "direct_policy": {
             "min_loss_prob": best_direct["min_loss_prob"],
             "edge_cents": best_direct["edge_cents"],
@@ -499,12 +567,14 @@ def train_watch_policy(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_D
         "wake_claude_loss_prob": round(max(0.30, best_direct["min_loss_prob"] - 0.20), 2),
         "val_metrics": best_direct["val"],
         "test_metrics": test_res,
+        "test_by_segment": by_segment,
         "elapsed_s": round(time.monotonic() - t0, 1),
     }
     (out_dir / "watch_meta.json").write_text(json.dumps(out_meta, indent=2))
     print("[watch] Selected direct policy:", json.dumps(out_meta["direct_policy"]))
     print("[watch] Val metrics:", json.dumps(best_direct["val"], indent=2))
-    print("[watch] Out-of-sample Test metrics:", json.dumps(test_res, indent=2), flush=True)
+    print("[watch] Out-of-sample Test metrics:", json.dumps(test_res, indent=2))
+    print("[watch] Out-of-sample Test by segment:", json.dumps(by_segment, indent=2), flush=True)
     return out_meta
 
 

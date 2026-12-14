@@ -70,6 +70,9 @@ LOCATION_EVERY_S = 300  # how often its date is read; more often once it has run
 LOCATION_EXPIRED_EVERY_S = 30
 APOLLO_CONFIRM_S = 3.5  # edge + score must hold across 2 live ticks (~4s) to defeat ESPN feed lag
 APOLLO_LIVE_BOOK_DROP_CENTS = 3  # abort live buy if Kalshi ask plunged >=3c below cached quote (adverse selection)
+BRAIN_SCAN_COOLDOWN_S = 45.0     # minimum cadence between autonomous Brain scans of the same live game
+BRAIN_ROUTINE_SCAN_S = 90.0      # routine Brain re-scan interval during live play
+BRAIN_SCORE_TRIGGER_PTS = 6      # score change that triggers a fresh Brain look after cooldown
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "trading_mode": "paper",
@@ -119,6 +122,7 @@ class Engine:
         self._archived: set[str] = set()  # finished games already saved to game_archive this run
         self._reviewing: set[str] = set()
         self._vetoed: dict[str, float] = {}
+        self._brain_scan_state: dict[str, tuple[float, int, int]] = {}  # game_id -> (mono, period, total)
         self._hold_noted: dict[int, str] = {}
         self._value_noted: dict[int, str] = {}  # position id -> the exit warning last held through
         self._watch_seen: dict[int, float] = {}  # watched bet id -> when its trouble started (fixed rule)
@@ -478,10 +482,17 @@ class Engine:
     def agent_status(self) -> dict[str, Any]:
         open_n = len(self.open_rows(agent_only=True))
         p = self.playbook.params(Q4_UNDER)
+        autonomous_on = bool(
+            self.settings["claude_review"]
+            and self.brain
+            and hasattr(self.brain, "decide_trade")
+            and getattr(self.brain, "nba_watch_available", self.brain.available)
+        )
         in_window = [
             g for g in self.games
             if (
-                apollo_window_label(g) is not None
+                (g.state == "live" and autonomous_on)
+                or (apollo_window_label(g) is not None)
                 if (not g.simulated and g.ml_pred is not None)
                 else (g.in_fourth and p["min_minutes_left"] <= g.minutes_left <= p["max_minutes_left"])
             )
@@ -504,7 +515,8 @@ class Engine:
                 parts.append(f"managing {open_n} open position{'s' if open_n != 1 else ''}")
             if in_window:
                 labels = [f"{g.label} (Q{g.period} {g.clock})" for g in in_window[:3]]
-                parts.append("Apollo scanning " + ", ".join(labels))
+                prefix = "Autonomous Brain watching " if autonomous_on else "Apollo scanning "
+                parts.append(prefix + ", ".join(labels))
             focus = " · ".join(parts)
             focus = focus[0].upper() + focus[1:]
         elif live:
@@ -1064,6 +1076,7 @@ class Engine:
         for gid in finals:
             self._cooldown.discard(gid)
             self._last_skip.pop(gid, None)
+            self._brain_scan_state.pop(gid, None)
 
     def _archive_finished(self) -> None:
         """Save each finished real game, with every play and the final box score, once its last
@@ -1246,8 +1259,37 @@ class Engine:
             if self.settings["trading_mode"] == "live" and game.simulated:
                 continue
 
-            # Live NBA games with Apollo v2: high-conviction Q1-Q4 Autopilot + Sharp Consensus + GPT-5.6 Sol
+            # Live NBA games with Apollo v3 + Autonomous Brain: zero hardcoded strategy if/else!
             if not game.simulated and game.ml_pred is not None:
+                autonomous_brain = bool(can_review and hasattr(self.brain, "decide_trade"))
+                if autonomous_brain:
+                    if game.state != "live" or game.id in self._reviewing:
+                        continue
+                    block = self._limit_block(1.0)
+                    if block is not None:
+                        continue
+                    here = self.location()
+                    if here and here["state"] == "expired":
+                        self._skip(game, Skip(
+                            "location", f"Pass on {game.label}: Kalshi needs your location",
+                            f"Kalshi refuses buys until you verify your location again. {LOCATION_STEPS}",
+                        ))
+                        continue
+                    now_mono = time.monotonic()
+                    prev = self._brain_scan_state.get(game.id)
+                    if prev is not None:
+                        last_t, last_p, last_tot = prev
+                        elapsed = now_mono - last_t
+                        if elapsed < BRAIN_SCAN_COOLDOWN_S:
+                            continue
+                        changed = (game.period != last_p) or (abs(game.total - last_tot) >= BRAIN_SCORE_TRIGGER_PTS)
+                        if not changed and elapsed < BRAIN_ROUTINE_SCAN_S:
+                            continue
+                    self._brain_scan_state[game.id] = (now_mono, game.period, game.total)
+                    self._reviewing.add(game.id)
+                    asyncio.get_running_loop().create_task(self._autonomous_scan(game.id))
+                    continue
+
                 found = find_apollo_entries(game)
                 if found is None:
                     for seg_k in ("game", "q1", "q2", "q3", "q4"):
@@ -1431,6 +1473,140 @@ class Engine:
             "ticker": cand.rung.ticker, "cand": cand, "view": view, "contracts": contracts, "cost": cost,
             "profile": self.learner.choose_exit_profile(), "memories": memories, "tags": tags,
         }
+
+    async def _autonomous_scan(self, game_id: str) -> None:
+        """Let the Agent's Brain (Apollo v3 + GPT-5.6 Sol) autonomously evaluate one live NBA game
+        and decide whether to pass or buy any market/side/size inside hard account safety caps."""
+        try:
+            game = self.by_id.get(game_id)
+            if game is None or game.state != "live":
+                return
+            decision = await self.brain.decide_trade(game)
+            game = self.by_id.get(game_id)
+            if decision is None or game is None or game.state != "live":
+                return
+            if decision.get("action") != "buy":
+                return
+
+            ticker = str(decision.get("ticker") or "").strip()
+            side = str(decision.get("side") or "").strip()
+            if side not in ("under", "over") or not ticker:
+                return
+            rung = game.rung(ticker)
+            if rung is None or game.settle_value(rung.segment, rung.kind, rung.team) is not None:
+                return
+            # Safety rail: never duplicate the exact same open ticker on this game
+            if any(r["game_id"] == game.id and r["ticker"] == ticker for r in self.open_rows()):
+                return
+
+            acct = self.account()
+            max_stake = float(self.settings["max_stake_per_trade"])
+            stake = min(max(float(decision.get("stake_dollars") or 0.0), 1.0), max_stake)
+            if self.book != "live":
+                stake = min(stake, float(acct.get("cash") or 0.0))
+            if stake < 1.0:
+                return
+            block = self._limit_block(stake)
+            if block:
+                which, message = block
+                if self._limit_noted != which:
+                    self._limit_noted = which
+                    self.hub.toast("warn", "Risk limit reached", message)
+                return
+
+            seen_meta = (decision.get("_markets") or {}).get(f"{ticker}:{side}") or {}
+            seen_ask = seen_meta.get("ask_cents") or rung.ask(side)
+            if seen_ask is None:
+                return
+            limit_px = int(round(seen_ask))
+
+            # Execution integrity check on live orders: verify live millisecond Kalshi orderbook
+            if self.settings["trading_mode"] == "live" and not game.simulated:
+                live_bid, live_ask = await self._live_quote(ticker, side)
+                if live_ask is None:
+                    return
+                if live_ask > limit_px + 2 or (limit_px - live_ask) >= 4:
+                    self._skip(
+                        game,
+                        Skip(
+                            "live_book_slip",
+                            f"Pass on {game.label}: live book moved {limit_px}c -> {live_ask}c",
+                            f"The live Kalshi orderbook moved from {limit_px}c to {live_ask}c while the Brain was deciding; skipping stale fill.",
+                        ),
+                    )
+                    return
+                if side == "under":
+                    rung.no_ask = live_ask
+                    if live_bid is not None:
+                        rung.no_bid = live_bid
+                else:
+                    rung.yes_ask = live_ask
+                    if live_bid is not None:
+                        rung.yes_bid = live_bid
+                limit_px = live_ask
+
+            contracts, cost, _ = size_order(stake, limit_px)
+            if contracts <= 0 or self._limit_block(cost) is not None:
+                return
+
+            ctx = {
+                "autonomous_brain": True,
+                "segment": rung.segment,
+                "kind": rung.kind,
+                "market_label": rung.position_label(side),
+                "period": game.period,
+                "clock": f"Q{game.period} {game.clock}",
+                "when": f"Q{game.period} {game.clock}",
+                "total": game.total,
+                "margin": game.margin,
+                "apollo_p_win": seen_meta.get("apollo_p_win"),
+                "net_ev_cents": seen_meta.get("net_ev_cents"),
+                "brain_confidence": decision.get("confidence"),
+                "sharp_line": (game.context or {}).get("sharp_line"),
+            }
+            pos = await self.open_position(
+                game,
+                rung,
+                side,
+                contracts,
+                limit_px,
+                opened_by="agent",
+                strategy_id="autonomous_brain",
+                exit_profile="balanced",
+                arm="",
+                context=ctx,
+                memory_ids=decision.get("_memory_ids") or [],
+                watch=not game.simulated,
+            )
+            reviewer = decision.get("_reviewer") or "Brain"
+            label = rung.position_label(side)
+            ap = seen_meta.get("apollo_p_win")
+            ev = seen_meta.get("net_ev_cents")
+            ev_s = f" · Apollo {ap:.1%} ({ev:+.1f}c net EV)" if (ap is not None and ev is not None) else ""
+            self.decide(
+                "enter",
+                f"Brain bought {game.label} {label} at {pos['entry_price']}c",
+                f"{decision['reasoning']} ({contracts}x @ {pos['entry_price']}c · ${pos['cost']:,.2f} to win ${pos['max_profit']:,.2f}{ev_s})",
+                game=game,
+                ticker=ticker,
+                confidence=float(decision.get("confidence") or 0.7),
+                source="claude",
+                memory_ids=decision.get("_memory_ids") or [],
+                data={
+                    "market": label,
+                    "price": f"{pos['entry_price']}c",
+                    "stake": f"${pos['cost']:,.2f}",
+                    "to_win": f"${pos['max_profit']:,.2f}",
+                    "brain": reviewer,
+                    "watch": "ON (autonomous)",
+                },
+            )
+        except TradeError as exc:
+            log.warning("autonomous trade rejected for %s: %s", game_id, exc)
+        except Exception:
+            log.exception("autonomous scan failed for %s", game_id)
+        finally:
+            self._reviewing.discard(game_id)
 
     async def _review_then_enter(self, game_id: str, plan: dict[str, Any]) -> None:
         rkey = plan.get("review_key") or game_id
@@ -1814,6 +1990,39 @@ class Engine:
         rung = game.rung(row["ticker"]) if game else None
         if not row or not game or not rung:
             return
+        is_autonomous = row.get("strategy_id") == "autonomous_brain"
+        # For live autonomous positions, refresh the live orderbook bid BEFORE asking the Brain
+        # so the Brain sees exact millisecond proceeds & calibrated Watch EV.
+        if is_autonomous and row["mode"] == "live":
+            live_bid, _ = await self._live_quote(row["ticker"], row["side"])
+            if live_bid is not None:
+                if row["side"] == "under":
+                    rung.no_bid = live_bid
+                else:
+                    rung.yes_bid = live_bid
+                if game.ml_pred is not None and not game.simulated:
+                    from ..ml.predictor import get_predictor
+                    p_now = position_p_win(row["side"], rung)
+                    st = self.watcher.states.get(bet_id)
+                    hist = st.p_history if st else []
+                    p_prev = hist[-2] if len(hist) >= 2 else p_now
+                    p_3step = hist[-4] if len(hist) >= 4 else (hist[0] if hist else p_now)
+                    p_min = st.p_min if (st and st.p_min is not None) else p_now
+                    fresh_ml = get_predictor().score_watch(
+                        pred=game.ml_pred,
+                        p_now=p_now,
+                        p_entry=float(row["p_win_entry"] or row["entry_price"] / 100.0),
+                        p_prev=p_prev,
+                        p_3step=p_3step,
+                        p_min=p_min,
+                        bid_cents=live_bid,
+                        segment=row["segment"],
+                        kind=row["kind"],
+                        side=row["side"],
+                    )
+                    if fresh_ml is not None and st is not None:
+                        st.ml_read = fresh_ml
+
         verdict = await self.brain.review_watched(game.id, self._watched_bet(row, game, rung), why)
         row = self.db.one("SELECT * FROM positions WHERE id=? AND status='open'", [bet_id])
         game = self.by_id.get(row["game_id"]) if row else None
@@ -1822,9 +2031,7 @@ class Engine:
             return  # sold or settled while Claude was thinking
         bid = rung.bid(row["side"])
         if verdict is not None:
-            p_now = position_p_win(row["side"], rung)
-            ml_read = self.watcher.ml_note(bet_id)
-            # Re-fetch millisecond-fresh live bid before any Watch sell so stale 8s quotes never dump a winner
+            # Refresh millisecond-fresh live bid right before executing any live sell
             if verdict["action"] == "sell" and row["mode"] == "live":
                 live_bid, _ = await self._live_quote(row["ticker"], row["side"])
                 if live_bid is not None:
@@ -1833,63 +2040,68 @@ class Engine:
                         rung.no_bid = live_bid
                     else:
                         rung.yes_bid = live_bid
-                    if game.ml_pred is not None and not game.simulated:
-                        from ..ml.predictor import get_predictor
-                        st = self.watcher.states.get(bet_id)
-                        hist = st.p_history if st else []
-                        p_prev = hist[-2] if len(hist) >= 2 else p_now
-                        p_3step = hist[-4] if len(hist) >= 4 else (hist[0] if hist else p_now)
-                        p_min = st.p_min if (st and st.p_min is not None) else p_now
-                        fresh_ml = get_predictor().score_watch(
-                            pred=game.ml_pred,
-                            p_now=p_now,
-                            p_entry=float(row["p_win_entry"] or row["entry_price"] / 100.0),
-                            p_prev=p_prev,
-                            p_3step=p_3step,
-                            p_min=p_min,
-                            bid_cents=live_bid,
-                            segment=row["segment"],
-                            kind=row["kind"],
-                            side=row["side"],
-                        )
-                        if fresh_ml is not None:
-                            ml_read = fresh_ml
-                            if st is not None:
-                                st.ml_read = fresh_ml
-            sig = watch_signal(entry_price=row["entry_price"], p_entry=row["p_win_entry"], p_now=p_now, bid=bid)
-            p_ot = float(game.projection.p_ot) if game.projection else (float(game.ml_pred.p_ot) if game.ml_pred else 0.0)
-            ot_emergency = bool(game.period == 4 and row["segment"] == "game" and p_ot >= AUTOPILOT_OT_OVERRIDE)
-            is_autopilot = row["opened_by"] == "agent"
-            if is_autopilot:
-                # Obey the 6,899-game trained Apollo Watch model: never let the LLM panic-sell while
-                # Apollo's counterfactual pattern model still says Hold (recommend_sell=False).
-                apollo_healthy = bool(
-                    ml_read is not None
-                    and not ml_read.get("recommend_sell")
-                    and sig is None
-                    and not ot_emergency
-                )
-            else:
-                apollo_healthy = bool(
-                    ml_read is not None
-                    and not ml_read.get("recommend_sell")
-                    and sig is None
-                    and (
-                        not ml_read.get("wake_claude")
-                        or float(ml_read.get("p_win") or 0.0) >= HEALTHY_WIN_FLOOR
+                elif is_autonomous:
+                    verdict = {**verdict, "action": "hold", "concern": "high",
+                               "reason": f"{verdict['reason']} (No live bid on Kalshi book right now; holding.)"}
+
+            if not is_autonomous:
+                p_now = position_p_win(row["side"], rung)
+                ml_read = self.watcher.ml_note(bet_id)
+                if verdict["action"] == "sell" and row["mode"] == "live" and bid is not None and game.ml_pred is not None and not game.simulated:
+                    from ..ml.predictor import get_predictor
+                    st = self.watcher.states.get(bet_id)
+                    hist = st.p_history if st else []
+                    p_prev = hist[-2] if len(hist) >= 2 else p_now
+                    p_3step = hist[-4] if len(hist) >= 4 else (hist[0] if hist else p_now)
+                    p_min = st.p_min if (st and st.p_min is not None) else p_now
+                    fresh_ml = get_predictor().score_watch(
+                        pred=game.ml_pred,
+                        p_now=p_now,
+                        p_entry=float(row["p_win_entry"] or row["entry_price"] / 100.0),
+                        p_prev=p_prev,
+                        p_3step=p_3step,
+                        p_min=p_min,
+                        bid_cents=bid,
+                        segment=row["segment"],
+                        kind=row["kind"],
+                        side=row["side"],
                     )
+                    if fresh_ml is not None:
+                        ml_read = fresh_ml
+                        if st is not None:
+                            st.ml_read = fresh_ml
+                sig = watch_signal(entry_price=row["entry_price"], p_entry=row["p_win_entry"], p_now=p_now, bid=bid)
+                p_ot = float(game.projection.p_ot) if game.projection else (float(game.ml_pred.p_ot) if game.ml_pred else 0.0)
+                ot_emergency = bool(game.period == 4 and row["segment"] == "game" and p_ot >= AUTOPILOT_OT_OVERRIDE)
+                is_autopilot = row["opened_by"] == "agent"
+                if is_autopilot:
+                    apollo_healthy = bool(
+                        ml_read is not None
+                        and not ml_read.get("recommend_sell")
+                        and sig is None
+                        and not ot_emergency
+                    )
+                else:
+                    apollo_healthy = bool(
+                        ml_read is not None
+                        and not ml_read.get("recommend_sell")
+                        and sig is None
+                        and (
+                            not ml_read.get("wake_claude")
+                            or float(ml_read.get("p_win") or 0.0) >= HEALTHY_WIN_FLOOR
+                        )
+                    )
+                late_winning = self._late_winning_under(game, row, ot_emergency=ot_emergency)
+                verdict = checked(
+                    verdict,
+                    bid,
+                    apollo_healthy=apollo_healthy,
+                    apollo_p_win=ml_read["p_win"] if ml_read else None,
+                    entry_price=row["entry_price"],
+                    autopilot_under=(is_autopilot and row["side"] == "under"),
+                    ot_emergency=ot_emergency,
+                    late_winning=late_winning,
                 )
-            late_winning = self._late_winning_under(game, row, ot_emergency=ot_emergency)
-            verdict = checked(
-                verdict,
-                bid,
-                apollo_healthy=apollo_healthy,
-                apollo_p_win=ml_read["p_win"] if ml_read else None,
-                entry_price=row["entry_price"],
-                autopilot_under=(is_autopilot and row["side"] == "under"),
-                ot_emergency=ot_emergency,
-                late_winning=late_winning,
-            )
         self.watcher.record(bet_id, verdict, now_iso())
         self.hub.emit("positions", self.positions_api())
         if verdict is None or not row["watch"]:

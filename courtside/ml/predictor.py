@@ -103,6 +103,8 @@ class NBAPredictor:
         self.available = False
         self.gbdt_meta: dict[str, Any] = {}
         self.watch_meta: dict[str, Any] = {}
+        self.calibration: dict[str, Any] = {}
+        self.model_name: str = MODEL_NAME
         self.priors = TeamPriorState()
         self._boosters: dict[str, Any] = {}
         self._ort_sess: Any = None
@@ -156,14 +158,39 @@ class NBAPredictor:
                 self._watch_booster = lgb.Booster(model_file=str(watch_path))
                 self.watch_meta = json.loads(wmeta_path.read_text())
 
+            cal_path = self.dir / "calibration.json"
+            if cal_path.exists():
+                self.calibration = (json.loads(cal_path.read_text())).get("families") or {}
+                if self.calibration:
+                    self.model_name = "Apollo v3"
+
             self.available = True
             log.info(
-                "Loaded %s NBA pattern ensemble from %s (seq_net=%s, watch=%s)",
-                MODEL_NAME, self.dir, self._ort_sess is not None, self._watch_booster is not None,
+                "Loaded %s NBA pattern ensemble from %s (seq_net=%s, watch=%s, calibrated=%s)",
+                self.model_name, self.dir, self._ort_sess is not None, self._watch_booster is not None, bool(self.calibration),
             )
         except Exception as exc:
             log.warning("NBA ML artifacts could not be loaded (%s); falling back to formula model", exc)
             self.available = False
+
+    def calibrate_prob(self, family: str, raw_p: float) -> float:
+        """Apply out-of-fold Apollo v3 probability calibration for `family` (identity if unavailable)."""
+        if raw_p <= 0.0:
+            return 0.0
+        if raw_p >= 1.0:
+            return 1.0
+        params = self.calibration.get(family)
+        if not params:
+            return raw_p
+        pc = min(max(raw_p, 1e-4), 1.0 - 1e-4)
+        p_platt = _sigmoid(float(params["a"]) * _logit(pc) + float(params["b"]))
+        w_iso = float(params.get("w_iso", 0.0))
+        if w_iso > 0.0 and params.get("iso_x") and params.get("iso_y"):
+            p_iso = float(np.interp(pc, params["iso_x"], params["iso_y"]))
+            out = (1.0 - w_iso) * p_platt + w_iso * p_iso
+        else:
+            out = p_platt
+        return min(max(out, 1e-4), 1.0 - 1e-4)
 
     def predict_game(self, game: Game) -> Optional[NBAGamePred]:
         """Run the full ensemble on one live regulation NBA game (<5ms on CPU).
@@ -360,6 +387,8 @@ class NBAPredictor:
                 float(feat[FEATURE_INDEX["pts_per_shot_last_5m"]]),
                 float(feat[FEATURE_INDEX["three_luck_last_5m"]]),
             ])
+        if n_expected >= 41:
+            base_feats.append(float(pred.q_period))
         vec = np.array([base_feats], dtype=np.float32)
         if self.watch_meta.get("anchored_to_p_now"):
             base_loss_logit = _logit(min(max(1.0 - p_now, 1e-4), 1.0 - 1e-4))
@@ -368,7 +397,9 @@ class NBAPredictor:
         else:
             p_loss = float(self._watch_booster.predict(vec)[0])
         p_win = 1.0 - p_loss
-        bid_edge_cents = (bid_cents - fee_c) - p_win * 100.0
+        sell_ev_cents = bid_cents - fee_c
+        hold_ev_cents = p_win * 100.0
+        bid_edge_cents = sell_ev_cents - hold_ev_cents
 
         pol = self.watch_meta.get("direct_policy", {})
         min_lp = float(pol.get("min_loss_prob", 0.65))
@@ -378,6 +409,9 @@ class NBAPredictor:
         return {
             "p_loss": round(p_loss, 4),
             "p_win": round(p_win, 4),
+            "hold_ev_cents": round(hold_ev_cents, 2),
+            "sell_ev_cents": round(sell_ev_cents, 2),
+            "sell_advantage_cents": round(bid_edge_cents, 2),
             "bid_edge_cents": round(bid_edge_cents, 2),
             "burst_prob": round(pred.burst_prob, 3),
             "wake_claude": p_loss >= wake_lp or (pred.burst_prob >= 0.45 and is_tot == 1.0 and is_under == 1.0),
