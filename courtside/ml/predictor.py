@@ -390,13 +390,19 @@ class NBAPredictor:
         if n_expected >= 41:
             base_feats.append(float(pred.q_period))
         vec = np.array([base_feats], dtype=np.float32)
-        if self.watch_meta.get("anchored_to_p_now"):
-            base_loss_logit = _logit(min(max(1.0 - p_now, 1e-4), 1.0 - 1e-4))
-            raw_delta = float(self._watch_booster.predict(vec, raw_score=True)[0])
-            p_loss = _sigmoid(base_loss_logit + raw_delta)
+        in_trained_band = p_entry >= 0.55
+        if in_trained_band:
+            if self.watch_meta.get("anchored_to_p_now"):
+                base_loss_logit = _logit(min(max(1.0 - p_now, 1e-4), 1.0 - 1e-4))
+                raw_delta = float(self._watch_booster.predict(vec, raw_score=True)[0])
+                p_loss = _sigmoid(base_loss_logit + raw_delta)
+            else:
+                p_loss = float(self._watch_booster.predict(vec)[0])
         else:
-            p_loss = float(self._watch_booster.predict(vec)[0])
+            # watch_loss.lgb was trained on 55-95% entries; stay anchored to calibrated p_now below 55%.
+            p_loss = min(max(1.0 - p_now, 1e-4), 1.0 - 1e-4)
         p_win = 1.0 - p_loss
+        p_drop = p_entry - p_win
         sell_ev_cents = bid_cents - fee_c
         hold_ev_cents = p_win * 100.0
         bid_edge_cents = sell_ev_cents - hold_ev_cents
@@ -406,6 +412,17 @@ class NBAPredictor:
         min_edge = float(pol.get("edge_cents", 2.5))
         wake_lp = float(self.watch_meta.get("wake_claude_loss_prob", 0.45))
 
+        wake_claude = (
+            bid_edge_cents >= 3.0
+            or p_drop >= 0.12
+            or (in_trained_band and p_loss >= wake_lp and p_drop >= 0.05)
+            or (in_trained_band and pred.burst_prob >= 0.45 and is_tot == 1.0 and is_under == 1.0)
+        )
+        recommend_sell = (
+            bid_edge_cents >= min_edge
+            and (p_loss >= min_lp if in_trained_band else p_drop >= 0.15)
+        )
+
         return {
             "p_loss": round(p_loss, 4),
             "p_win": round(p_win, 4),
@@ -414,8 +431,8 @@ class NBAPredictor:
             "sell_advantage_cents": round(bid_edge_cents, 2),
             "bid_edge_cents": round(bid_edge_cents, 2),
             "burst_prob": round(pred.burst_prob, 3),
-            "wake_claude": p_loss >= wake_lp or (pred.burst_prob >= 0.45 and is_tot == 1.0 and is_under == 1.0),
-            "recommend_sell": p_loss >= min_lp and bid_edge_cents >= min_edge,
+            "wake_claude": wake_claude,
+            "recommend_sell": recommend_sell,
             "confirm_steps": int(pol.get("confirm_steps", 2)),
             "drivers": pred.drivers[:3],
         }

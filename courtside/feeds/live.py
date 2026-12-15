@@ -20,6 +20,7 @@ from ..config import Config
 from ..db import DB
 from ..domain import FanDuelOdds, Game, Rung, Team, now_iso
 from ..kalshi.client import NBA_SPREAD_SERIES, KalshiClient, cents, quarter_series
+from ..model.quarters import implied_margin
 from ..model.totals import implied_total
 from .nba_cdn import NbaCdnClient, game_progress
 from .patterns import ESPN_SUMMARY, build_context, parse_espn
@@ -139,6 +140,8 @@ class LiveFeed:
         self._nba_ids: dict[str, str] = {}  # espn game_id -> official NBA.com gameId
         self._nba_cdn = NbaCdnClient()
         self._kalshi_hist: dict[str, list[tuple[float, float, tuple[int, int, int]]]] = {}
+        self._score_changed_at: dict[str, tuple[tuple[int, int, int], float]] = {}
+        self._ticker_ask_hist: dict[str, list[tuple[float, Optional[int], Optional[int], tuple[int, int, int]]]] = {}
         self._slate: Optional[str] = None  # the day the board is showing
         self._odds_markets = "totals,spreads,h2h"
 
@@ -241,8 +244,10 @@ class LiveFeed:
                 game.period = new_period
                 game.clock_seconds = new_clock_sec
                 game.clock = new_clock
-                if game.context is not None:
-                    game.context["score_source"] = "espn"
+                if game.context is None:
+                    game.context = {}
+                game.context["score_source"] = "espn"
+                self._note_score_state(game)
 
             odds = (comp.get("odds") or [None])[0]
             if odds and odds.get("overUnder"):
@@ -470,11 +475,74 @@ class LiveFeed:
                     # No sportsbook line for this game: take the market's own.
                     game.pregame_total = implied_total(game.ladder)
                 if game.state == "live":
+                    self._note_score_state(game)
                     self._check_kalshi_jump(game)
+                    self._record_quote_velocity(game, rungs)
         return f"{matched}/{len(self.games)} games matched to Kalshi total markets"
 
+    def _note_score_state(self, game: Game) -> None:
+        """Track when (period, away, home) last changed and immediately clear stale flags on update."""
+        if game.state != "live":
+            return
+        now_wall = time.time()
+        sig = (game.period, game.away.score, game.home.score)
+        prev = self._score_changed_at.get(game.id)
+        if prev is None or prev[0] != sig:
+            self._score_changed_at[game.id] = (sig, now_wall)
+            if game.context is None:
+                game.context = {}
+            game.context["score_changed_at"] = now_wall
+            game.context.pop("feed_stale_until", None)
+            game.context.pop("feed_stale_reason", None)
+        else:
+            if game.context is None:
+                game.context = {}
+            game.context["score_changed_at"] = prev[1]
+
+    def _mark_feed_stale(self, game: Game, now_wall: float, ttl_s: float, reason: str) -> None:
+        if game.context is None:
+            game.context = {}
+        game.context["feed_stale_until"] = max(float(game.context.get("feed_stale_until") or 0.0), now_wall + ttl_s)
+        game.context["feed_stale_reason"] = reason
+
+    def _record_quote_velocity(self, game: Game, rungs: list[Rung]) -> None:
+        """Track per-ticker 30s ask movement on an unchanged ESPN score to expose live-TV feed lag."""
+        if game.state != "live" or not rungs:
+            return
+        now_wall = time.time()
+        sig = (game.period, game.away.score, game.home.score)
+        if game.context is None:
+            game.context = {}
+        deltas: dict[str, int] = dict(game.context.get("ask_delta_30s") or {})
+        big_drop: Optional[tuple[str, int]] = None
+        for r in rungs:
+            hist = self._ticker_ask_hist.get(r.ticker) or []
+            # Reset window when score actually updates so post-score moves aren't treated as lag.
+            hist = [h for h in hist if h[3] == sig and now_wall - h[0] <= 35.0]
+            if hist:
+                first_y, first_n = hist[0][1], hist[0][2]
+                if r.yes_ask is not None and first_y is not None:
+                    dy = r.yes_ask - first_y
+                    deltas[f"{r.ticker}:over"] = dy
+                    if dy <= -6 and r.volume >= 50 and (big_drop is None or dy < big_drop[1]):
+                        big_drop = (r.position_label("over"), dy)
+                if r.no_ask is not None and first_n is not None:
+                    dn = r.no_ask - first_n
+                    deltas[f"{r.ticker}:under"] = dn
+                    if dn <= -6 and r.volume >= 50 and (big_drop is None or dn < big_drop[1]):
+                        big_drop = (r.position_label("under"), dn)
+            hist.append((now_wall, r.yes_ask, r.no_ask, sig))
+            self._ticker_ask_hist[r.ticker] = hist
+        game.context["ask_delta_30s"] = deltas
+        if big_drop is not None:
+            lbl, drop = big_drop
+            self._mark_feed_stale(
+                game, now_wall, 12.0,
+                f"Kalshi {lbl} ask dropped {drop}c while ESPN score has not updated",
+            )
+
     def _check_kalshi_jump(self, game: Game) -> None:
-        """Detect sudden Kalshi implied-total jumps (>=3 pts in <=5s) while score hasn't moved yet."""
+        """Detect sudden Kalshi implied-total jumps (>=2 pts in <=20s) while score hasn't moved yet."""
         imp = implied_total(game.ladder)
         if imp is None:
             return
@@ -485,14 +553,14 @@ class LiveFeed:
         if hist and hist[-1][2] != sig and game.context:
             game.context.pop("feed_stale_until", None)
             game.context.pop("feed_stale_reason", None)
-        # Keep only the last 6 seconds of Kalshi ticks
-        hist = [h for h in hist if now_wall - h[0] <= 6.0]
+        # Keep the last 20 seconds of Kalshi ticks (covers typical 15-45s ESPN vs live-TV lag)
+        hist = [h for h in hist if now_wall - h[0] <= 20.0]
         for prev_t, prev_imp, prev_sig in hist:
-            if prev_sig == sig and abs(imp - prev_imp) >= 3.0:
-                if game.context is None:
-                    game.context = {}
-                game.context["feed_stale_until"] = now_wall + 4.5
-                game.context["feed_stale_reason"] = f"Kalshi line moved {imp - prev_imp:+.1f} pts while score is catching up"
+            if prev_sig == sig and abs(imp - prev_imp) >= 2.0:
+                self._mark_feed_stale(
+                    game, now_wall, 15.0,
+                    f"Kalshi total moved {imp - prev_imp:+.1f} pts while score is catching up",
+                )
                 break
         hist.append((now_wall, imp, sig))
         self._kalshi_hist[game.id] = hist
@@ -567,13 +635,43 @@ class LiveFeed:
                     rungs.sort(key=lambda r: (r.team != game.away.abbr, r.strike))
                     if segment == "game":
                         game.spreads = rungs
+                        if game.state == "live":
+                            self._check_spread_kalshi_jump(game, "game", rungs)
+                            self._record_quote_velocity(game, rungs)
                     else:
                         game.quarter_markets.setdefault(segment, {})[kind] = rungs
-                        if kind == "total" and game.state == "live" and game.period == q:
-                            self._check_quarter_kalshi_jump(game, segment, rungs)
+                        if game.state == "live" and game.period == q:
+                            if kind == "total":
+                                self._check_quarter_kalshi_jump(game, segment, rungs)
+                            else:
+                                self._check_spread_kalshi_jump(game, segment, rungs)
+                            self._record_quote_velocity(game, rungs)
+
+    def _check_spread_kalshi_jump(self, game: Game, segment: str, rungs: list[Rung]) -> None:
+        """Detect sudden Kalshi implied-margin jumps (>=2 pts in <=20s) while score hasn't updated."""
+        imp = implied_margin(rungs, game.home.abbr)
+        if imp is None:
+            return
+        now_wall = time.time()
+        sig = (game.period, game.away.score, game.home.score)
+        key = f"{game.id}:{segment}:spread"
+        hist = self._kalshi_hist.setdefault(key, [])
+        if hist and hist[-1][2] != sig and game.context:
+            game.context.pop("feed_stale_until", None)
+            game.context.pop("feed_stale_reason", None)
+        hist = [h for h in hist if now_wall - h[0] <= 20.0]
+        for prev_t, prev_imp, prev_sig in hist:
+            if prev_sig == sig and abs(imp - prev_imp) >= 2.0:
+                self._mark_feed_stale(
+                    game, now_wall, 15.0,
+                    f"{segment.upper()} Kalshi spread moved {imp - prev_imp:+.1f} pts while score is catching up",
+                )
+                break
+        hist.append((now_wall, imp, sig))
+        self._kalshi_hist[key] = hist
 
     def _check_quarter_kalshi_jump(self, game: Game, segment: str, rungs: list[Rung]) -> None:
-        """Detect sudden active-quarter Kalshi total jumps (>=2 pts in <=8s) while score hasn't updated."""
+        """Detect sudden active-quarter Kalshi total jumps (>=2 pts in <=20s) while score hasn't updated."""
         imp = implied_total(rungs)
         if imp is None:
             return
@@ -584,14 +682,12 @@ class LiveFeed:
         if hist and hist[-1][2] != sig and game.context:
             game.context.pop("feed_stale_until", None)
             game.context.pop("feed_stale_reason", None)
-        hist = [h for h in hist if now_wall - h[0] <= 8.0]
+        hist = [h for h in hist if now_wall - h[0] <= 20.0]
         for prev_t, prev_imp, prev_sig in hist:
             if prev_sig == sig and abs(imp - prev_imp) >= 2.0:
-                if game.context is None:
-                    game.context = {}
-                game.context["feed_stale_until"] = now_wall + 4.5
-                game.context["feed_stale_reason"] = (
-                    f"{segment.upper()} Kalshi line moved {imp - prev_imp:+.1f} pts while score is catching up"
+                self._mark_feed_stale(
+                    game, now_wall, 15.0,
+                    f"{segment.upper()} Kalshi line moved {imp - prev_imp:+.1f} pts while score is catching up",
                 )
                 break
         hist.append((now_wall, imp, sig))

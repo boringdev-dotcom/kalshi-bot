@@ -104,6 +104,16 @@ class BetWatcher:
         st = self.states.get(bet_id)
         return st.ml_read if st else None
 
+    def seed_opened(self, bet_id: int, *, p_now: float, signature: str, now: float) -> None:
+        """Initialize WatchState for a bet the Autonomous Brain just opened so it does not
+        immediately trigger a redundant 'First look' review seconds after entry."""
+        st = self.states.setdefault(bet_id, WatchState())
+        st.reviewed_at = now
+        st.p_at_review = p_now
+        st.signature = signature
+        st.urgent_at_review = False
+        st.every = EVERY_S["medium"]
+
     def start(
         self,
         bet_id: int,

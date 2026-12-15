@@ -73,6 +73,7 @@ APOLLO_LIVE_BOOK_DROP_CENTS = 3  # abort live buy if Kalshi ask plunged >=3c bel
 BRAIN_SCAN_COOLDOWN_S = 45.0     # minimum cadence between autonomous Brain scans of the same live game
 BRAIN_ROUTINE_SCAN_S = 90.0      # routine Brain re-scan interval during live play
 BRAIN_SCORE_TRIGGER_PTS = 6      # score change that triggers a fresh Brain look after cooldown
+TICKER_EXIT_COOLDOWN_S = 300.0   # cooldown before re-entering the exact same ticker after Watch sells it
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "trading_mode": "paper",
@@ -123,6 +124,7 @@ class Engine:
         self._reviewing: set[str] = set()
         self._vetoed: dict[str, float] = {}
         self._brain_scan_state: dict[str, tuple[float, int, int]] = {}  # game_id -> (mono, period, total)
+        self._ticker_cooldown: dict[str, float] = {}  # ticker -> monotonic deadline after early Watch exit
         self._hold_noted: dict[int, str] = {}
         self._value_noted: dict[int, str] = {}  # position id -> the exit warning last held through
         self._watch_seen: dict[int, float] = {}  # watched bet id -> when its trouble started (fixed rule)
@@ -617,6 +619,7 @@ class Engine:
             self.quarter_timelines.clear()
             self._cooldown.clear()
             self._bucket_cooldown.clear()
+            self._ticker_cooldown.clear()
             self._confirm_entry.clear()
             self._last_skip.clear()
             self.feed = self._make_feed()
@@ -631,6 +634,7 @@ class Engine:
             self.feed.reset()
             self._cooldown.clear()
             self._bucket_cooldown.clear()
+            self._ticker_cooldown.clear()
             self._confirm_entry.clear()
             self._last_skip.clear()
             self._void_orphans()
@@ -810,6 +814,8 @@ class Engine:
                 raise TradeError(f"Not enough paper cash: need ${needed:,.2f}.")
         filled, price, fees = await self._buy(rung, side, contracts, limit, mode)
         short = round(contracts - filled, 2)
+        p_entry = round(position_p_win(side, rung), 4)
+        watch_flag = bool(watch and filled >= 1.0)
         row_id = self.db.insert(
             "positions",
             {
@@ -833,14 +839,18 @@ class Engine:
                 "strategy_id": strategy_id,
                 "exit_profile": exit_profile,
                 "arm_key": arm,
-                "p_win_entry": round(position_p_win(side, rung), 4),
+                "p_win_entry": p_entry,
                 # What was happening on the floor, so the agent can learn which patterns matter.
                 "context": {**(context or {}), "patterns": pattern_keys(game), "on_floor": pattern_texts(game, 4)},
                 "memory_ids": memory_ids or [],
-                "watch": bool(watch),
+                "watch": watch_flag,
             },
         )
-        self._acted_at = time.monotonic()
+        now_mono = time.monotonic()
+        self._acted_at = now_mono
+        if strategy_id == "autonomous_brain" and watch_flag:
+            where = f"Q{game.period}" if game.period <= 4 else "overtime"
+            self.watcher.seed_opened(row_id, p_now=p_entry, signature=f"{where}, risk {game.risk.level}", now=now_mono)
         position = next(p for p in self.positions_api() if p["id"] == row_id)
         position["asked"] = contracts
         self.hub.emit("positions", self.positions_api())
@@ -936,6 +946,8 @@ class Engine:
         self._value_noted.pop(row["id"], None)
         self._watch_seen.pop(row["id"], None)
         self.watcher.forget(row["id"])
+        if row.get("strategy_id") == "autonomous_brain" and reason in ("risk_exit", "stop_loss", "take_profit"):
+            self._ticker_cooldown[row["ticker"]] = time.monotonic() + TICKER_EXIT_COOLDOWN_S
 
         ret = pnl / row["cost"] if row["cost"] else 0.0
         if row["opened_by"] == "agent" and reason != "sold_on_kalshi":  # your sale on Kalshi is not the agent's lesson
@@ -1265,6 +1277,8 @@ class Engine:
                 if autonomous_brain:
                     if game.state != "live" or game.id in self._reviewing:
                         continue
+                    if float((game.context or {}).get("feed_stale_until") or 0.0) > time.time():
+                        continue
                     block = self._limit_block(1.0)
                     if block is not None:
                         continue
@@ -1498,10 +1512,22 @@ class Engine:
                     ),
                 )
                 return
+            if float((game.context or {}).get("feed_stale_until") or 0.0) > time.time():
+                self._skip(
+                    game,
+                    Skip(
+                        "feed_stale",
+                        f"Pass on {game.label}: Kalshi moved ahead of ESPN",
+                        str((game.context or {}).get("feed_stale_reason") or "Kalshi moved while ESPN score is catching up; skipping stale fill."),
+                    ),
+                )
+                return
 
             ticker = str(decision.get("ticker") or "").strip()
             side = str(decision.get("side") or "").strip()
             if side not in ("under", "over") or not ticker:
+                return
+            if time.monotonic() < self._ticker_cooldown.get(ticker, 0.0):
                 return
             rung = game.rung(ticker)
             if rung is None or game.settle_value(rung.segment, rung.kind, rung.team) is not None:
@@ -1682,7 +1708,8 @@ class Engine:
             self._reviewing.discard(rkey)
 
     async def _live_quote(self, ticker: str, side: str) -> tuple[Optional[int], Optional[int]]:
-        """Fetch millisecond-fresh (best_bid, best_ask) in cents directly from Kalshi's live orderbook."""
+        """Fetch millisecond-fresh (best_bid, best_ask) in cents directly from Kalshi's live orderbook,
+        ignoring <1-contract dust levels so 0.01-contract resting quotes don't trigger fake fills."""
         try:
             book = await self.kalshi.orderbook(ticker)
         except Exception as exc:
@@ -1690,12 +1717,21 @@ class Engine:
             return None, None
         no_lv = book.get("no") or []
         yes_lv = book.get("yes") or []
+
+        def _best(levels: list[tuple[float, float]]) -> Optional[float]:
+            for px, sz in levels:
+                if sz >= 1.0:
+                    return px
+            return None
+
         if side == "under":
-            bid = int(round(no_lv[0][0])) if no_lv else None
-            ask = int(round(100.0 - yes_lv[0][0])) if yes_lv else None
+            b_px, a_other = _best(no_lv), _best(yes_lv)
+            bid = int(round(b_px)) if b_px is not None else None
+            ask = int(round(100.0 - a_other)) if a_other is not None else None
             return bid, ask
-        bid = int(round(yes_lv[0][0])) if yes_lv else None
-        ask = int(round(100.0 - no_lv[0][0])) if no_lv else None
+        b_px, a_other = _best(yes_lv), _best(no_lv)
+        bid = int(round(b_px)) if b_px is not None else None
+        ask = int(round(100.0 - a_other)) if a_other is not None else None
         return bid, ask
 
     @staticmethod
@@ -1839,7 +1875,9 @@ class Engine:
             raise TradeError("The agent already manages the bets it opened.")
         self.db.update("positions", row["id"], {"watch": bool(on)})
         self._watch_seen.pop(row["id"], None)
-        self.watcher.forget(row["id"])  # a fresh first look if it is switched back on
+        self.watcher.forget(row["id"])
+        if row.get("strategy_id") == "autonomous_brain" and reason in ("risk_exit", "stop_loss", "take_profit"):
+            self._ticker_cooldown[row["ticker"]] = time.monotonic() + TICKER_EXIT_COOLDOWN_S  # a fresh first look if it is switched back on
         game = self.by_id.get(row["game_id"])
         self.decide(
             "note", f"{'Watching' if on else 'Stopped watching'} your {row['game_label']} {self._label(row)}",
@@ -1985,13 +2023,24 @@ class Engine:
         """The bet as Claude sees it when deciding whether to sell."""
         bid = rung.bid(row["side"])
         sell_now = None
+        rt_fee_c = None
         if bid is not None:
-            back = row["contracts"] * bid / 100.0 - kalshi_fee(row["contracts"], bid)
+            exit_fee = kalshi_fee(row["contracts"], bid)
+            back = row["contracts"] * bid / 100.0 - exit_fee
             sell_now = {"bid_cents": bid, "you_get_back": round(back, 2), "profit_or_loss": round(back - row["cost"], 2)}
+            if row["contracts"]:
+                rt_fee_c = round((float(row.get("fees") or 0.0) + exit_fee) / float(row["contracts"]) * 100.0, 2)
+        held_s = None
+        try:
+            opened_dt = datetime.fromisoformat(str(row["opened_at"]).replace("Z", "+00:00"))
+            held_s = max(0, int((datetime.now(timezone.utc) - opened_dt).total_seconds()))
+        except Exception:
+            held_s = None
         return {
             "bet": self._label(row), "market": f"{rung.segment} {rung.kind}", "wins_if": self._wins_if(row, game),
             "contracts": row["contracts"], "paid_cents": row["entry_price"], "cost": row["cost"],
             "pays_if_it_wins": row["contracts"], "loses_if_wrong": row["cost"], "sell_now": sell_now,
+            "held_seconds": held_s, "round_trip_fee_cents": rt_fee_c,
             "model_win_chance_now": round(position_p_win(row["side"], rung), 3),
             "model_win_chance_when_bought": row["p_win_entry"],
             "ml_watch_read": self.watcher.ml_note(row["id"]),

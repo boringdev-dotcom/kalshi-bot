@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+
+import numpy as np
 
 from courtside.agent.brain import Brain
 from courtside.domain import Game, Projection, Rung, Team
@@ -229,3 +232,126 @@ def test_autonomous_scan_skips_when_ask_drops_adversely_in_paper_mode():
     engine.brain = AdverseDropBrain()
     asyncio.run(engine._autonomous_scan(g.id))
     assert engine.positions_api() == []
+
+
+def test_autonomous_open_seeds_watcher_no_instant_first_look():
+    engine = make_engine()
+    g = _game_with_board()
+    engine.games, engine.by_id = [g], {g.id: g}
+    rung = g.quarter_markets["q2"]["total"][0]
+    pos = asyncio.run(
+        engine.open_position(
+            g, rung, "over", 10, 66,
+            opened_by="agent", strategy_id="autonomous_brain", watch=True,
+        )
+    )
+    # 2 seconds later with unchanged state, Watch must NOT wake up for a redundant "First look"!
+    why = engine.watcher.why_now(
+        pos["id"],
+        p_now=pos["p_win_entry"],
+        signature=f"Q{g.period}, risk {g.risk.level}",
+        alarm=False,
+        now=time.monotonic() + 2.0,
+    )
+    assert why is None
+
+
+def test_autonomous_scan_skips_when_feed_stale():
+    engine = make_engine()
+    g = _game_with_board()
+    g.context["feed_stale_until"] = time.time() + 10.0
+    g.context["feed_stale_reason"] = "Kalshi dropped -8c while ESPN score is catching up"
+    engine.games, engine.by_id = [g], {g.id: g}
+    called = []
+
+    class TrackingBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            called.append(game.id)
+            return {"action": "pass", "ticker": "", "side": "under", "stake_dollars": 0, "confidence": 0.5, "reasoning": "pass"}
+
+    engine.brain = TrackingBrain()
+    asyncio.run(engine._scan_entries())
+    assert called == []
+
+
+def test_autonomous_exit_sets_ticker_cooldown():
+    engine = make_engine()
+    g = _game_with_board()
+    engine.games, engine.by_id = [g], {g.id: g}
+    rung = g.quarter_markets["q2"]["total"][0]
+    pos = asyncio.run(
+        engine.open_position(
+            g, rung, "over", 10, 66,
+            opened_by="agent", strategy_id="autonomous_brain", watch=True,
+        )
+    )
+    asyncio.run(engine.close_position(pos["id"], reason="risk_exit"))
+    assert engine._ticker_cooldown.get(rung.ticker, 0.0) > time.monotonic()
+
+    class RebuyBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            return {
+                "action": "buy",
+                "ticker": rung.ticker,
+                "side": "over",
+                "stake_dollars": 12.0,
+                "confidence": 0.72,
+                "reasoning": "Re-enter same ticker immediately.",
+                "_markets": {f"{rung.ticker}:over": {"ask_cents": 66, "apollo_p_win": 0.72, "net_ev_cents": 4.4}},
+                "_memory_ids": [],
+                "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = RebuyBrain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert engine.positions_api() == []
+
+
+def test_live_quote_ignores_fractional_dust_levels():
+    engine = make_engine()
+
+    class DustKalshi:
+        async def orderbook(self, ticker):
+            return {
+                "yes": [(81.0, 0.01), (48.0, 250.0)],
+                "no": [(55.0, 0.01), (50.0, 300.0)],
+            }
+
+    engine.kalshi = DustKalshi()
+    # Buying "under" (NO): bid comes from NO (50c, skipping 0.01 @ 55c); ask = 100 - YES best >=1.0 = 100 - 48 = 52c
+    bid, ask = asyncio.run(engine._live_quote("KXNBATOTAL-TEST", "under"))
+    assert bid == 50
+    assert ask == 52
+
+
+def test_score_watch_no_false_alarm_on_sub55_entry():
+    from courtside.ml.predictor import get_predictor
+
+    pred_model = get_predictor()
+    if not pred_model.available:
+        return
+    g = _game_with_board()
+    pred = g.ml_pred
+    pred.feat = np.zeros(len(pred_model.gbdt_meta.get("feature_names") or [0] * 60), dtype=np.float32)
+    # Fresh 38c entry (p_entry=0.40, p_now=0.40, bid=36c) must NOT immediately scream wake_claude!
+    res = pred_model.score_watch(
+        pred=pred,
+        p_now=0.40,
+        p_entry=0.40,
+        p_prev=0.40,
+        p_3step=0.40,
+        p_min=0.40,
+        bid_cents=36,
+        segment="q2",
+        kind="total",
+        side="over",
+    )
+    assert res is not None
+    assert res["wake_claude"] is False
+    assert res["recommend_sell"] is False

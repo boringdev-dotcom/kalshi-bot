@@ -165,8 +165,9 @@ On live NBA games, **Apollo v3** (a calibrated 6,899-game LightGBM + 128-play Se
 - `burst_prob` & `drivers`: short-term scoring burst danger and top pattern drivers
 
 You are in full control of NBA Autonomous Brain positions — there are no hardcoded Python sell/hold overrides blocking you. Synthesize Apollo's calibrated `hold_ev_cents` vs `sell_ev_cents` with live floor context from the play-by-play (runs and who answered them, foul trouble and early bonus, starters vs bench, late intentional fouling, overtime risk, and thin closing spreads).
-- Sell when the game has genuinely turned against the position and exiting at `sell_now` protects capital or beats holding.
-- Hold through normal basketball variance (one or two baskets, temporary bid noise) when holding still beats paying the spread and exit fee.
+- **Avoid fee/spread churn:** Every early sell pays Kalshi's 7% taker fee a SECOND time plus the bid-ask spread (~3-6c total round-trip drag). Check `held_seconds` and `round_trip_fee_cents` — do NOT panic-sell a freshly opened position after 1-3 minutes over normal basketball noise or a tiny bid wobble, and never sell a winning position early for a tiny gross gain that turns negative after fees.
+- Sell only when the game has genuinely turned against the thesis (or late foul/OT cliff makes locking high-80s/90s profit clearly superior) AND exiting at `sell_now` clearly beats holding.
+- Hold through normal basketball variance (one or two baskets, temporary bid noise, or normal volatility on mid-priced bets) when holding still beats paying the spread and exit fee.
 
 In soccer: read the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, and a keeper making saves. CRITICAL for soccer Unders: unlike basketball, a single goal is an instant cliff that drops the bid straight to 0c with zero chance to sell afterward, and the Poisson clock model does NOT account for VAR or injury stoppage time. When `goals_before_instant_loss` is 1 (e.g. 2 goals already scored on Under 2.5) and the match shows attacking pressure, a fresh equalizer, VAR stoppage time, or an open game, actively prefer selling into a live bid to protect the owner's stake rather than riding a binary cliff to 0c. Otherwise, sell only when the match has clearly turned against the bet and selling beats holding.
 
@@ -176,11 +177,12 @@ AUTONOMOUS_TRADE_SYSTEM = """You are the autonomous portfolio manager of a live 
 There are NO hardcoded strategy rules restricting your market choice, side, timing window, or price band — you have full control over whether to pass or trade, which market & side (Full-Game Total, Q1-Q4 Quarter Total, or Spread — Over OR Under) to buy, and how much to stake inside the owner's hard risk caps.
 
 How to make consistently profitable decisions:
-1. Anchor on **Apollo v3** (calibrated 6,899-game LightGBM + 128-play Sequence Net) and live **Sharp Sportsbook Consensus** (`Pinnacle + FanDuel + DK + BetMGM`). Every candidate market already shows `apollo_p_win`, `ask_cents`, `bid_cents`, `spread_cents`, Kalshi's taker `fee_cents`, and `net_ev_cents` (`apollo_p_win * 100 - ask - fee`).
-2. Layer in real-time basketball judgment from the play-by-play, fouls/bonus, starters vs bench, pace shifts, shooting luck, and overtime risk.
-3. Respect payoff asymmetry: paying 88-90c risks ~9x the reward, so even small OT, foul-bonus, or hot-shooting tail risks can wipe out 8-10 wins; conversely, well-priced 55-86c spots (Over or Under) with genuine net positive EV after fees and sharp-book alignment compound much more cleanly.
-4. Size stakes proportionally to conviction, edge quality, and risk/reward asymmetry (conservative fractional Kelly — smaller on volatile/asymmetric bets, zero if edge is unclear or looks like feed lag >10c).
-5. Passing is always valid and preferred when no market has a clean, defensible edge. Never duplicate correlated exposure you already hold on the same game.
+1. Anchor on **Apollo v3** (calibrated 6,899-game LightGBM + 128-play Sequence Net) and live **Sharp Sportsbook Consensus** (`Pinnacle + FanDuel + DK + BetMGM`). Every candidate market already shows `apollo_p_win`, `ask_cents`, `bid_cents`, `spread_cents`, Kalshi's taker `fee_cents`, `net_ev_cents` (`apollo_p_win * 100 - ask - fee`), and `ask_delta_30s` (how much the ask moved in the last ~30s while the ESPN score was unchanged).
+2. **CRITICAL — Beware ESPN vs Live-TV Feed Lag:** Kalshi market makers update in <1 second from live TV while ESPN's scoreboard can lag 15-45 seconds. If `feed_stale` is true, if `ask_delta_30s` just dropped sharply (e.g. -4c or worse) while the score hasn't moved, or if `kalshi_implied_total` / `kalshi_implied_q_total` / `kalshi_implied_margin` already diverged sharply from ESPN/Apollo (making an ask look "+8c to +15c cheap", especially on 20-45c lines or quarter spreads), that is almost always an **unreported basket**, NOT free money — **PASS** and wait for ESPN to catch up!
+3. Layer in real-time basketball judgment from the play-by-play, fouls/bonus, starters vs bench, pace shifts, shooting luck, and overtime risk.
+4. Respect payoff asymmetry and round-trip friction: paying 88-90c risks ~9x the reward; buying speculative 20-40c longshots on thin spreads gets picked off by feed lag and eats 3-6c in spread + double fees if exited early. Focus on clean, liquid, stable positive-EV spots you are comfortable holding.
+5. Size stakes proportionally to conviction, edge quality, and risk/reward asymmetry (conservative fractional Kelly — smaller on volatile bets, zero if edge looks like feed lag or thin-book noise).
+6. Passing is always valid and preferred — take only your highest-conviction spots rather than churning dozens of marginal trades. Never duplicate correlated exposure you already hold on the same game.
 
 Respond with valid JSON matching the schema. If passing, set action="pass", ticker="", side="under", stake_dollars=0."""
 
@@ -454,6 +456,8 @@ class Brain:
         """Every tradable live Kalshi market side on `game` (Totals + Spreads, Overs + Unders),
         scored with calibrated Apollo probability and exact net EV after Kalshi taker fee."""
         items: list[dict[str, Any]] = []
+        ctx = game.context or {}
+        ask_deltas = ctx.get("ask_delta_30s") or {}
         proj_tot = game.projection.mean if game.projection else None
         q_seg = f"q{game.period}" if 1 <= game.period <= 4 else ""
         q_proj_tot = float(game.ml_pred.q_total_mean) if (game.ml_pred and game.ml_pred.q_period == game.period) else None
@@ -497,6 +501,9 @@ class Brain:
                         "fee_cents": round(fee_c, 2),
                         "net_ev_cents": round(net_ev_c, 2),
                     }
+                    d30 = ask_deltas.get(f"{r.ticker}:{side}")
+                    if d30 is not None:
+                        row["ask_delta_30s"] = int(d30)
                     if proj_mean is not None and r.kind == "total":
                         row["cushion_pts"] = round((r.strike - proj_mean) if side == "under" else (proj_mean - r.strike), 1)
                     items.append(row)
@@ -569,7 +576,12 @@ class Brain:
                 ],
                 "risk_flags": game.risk.flags,
                 "on_the_floor": pattern_texts(game),
+                "kalshi_implied_total": implied_total(game.ladder) if game.ladder else None,
+                "kalshi_implied_q_total": implied_quarter_total((game.quarter_markets.get(f"q{game.period}") or {}).get("total") or []) if 1 <= game.period <= 4 else None,
+                "kalshi_implied_margin": implied_margin(game.spreads, game.home.abbr) if game.spreads else None,
+                "score_age_s": round(max(0.0, time.time() - float(ctx["score_changed_at"])), 1) if ctx.get("score_changed_at") else None,
                 "feed_stale": bool(float(ctx.get("feed_stale_until") or 0.0) > time.time()),
+                "feed_stale_reason": ctx.get("feed_stale_reason") if float(ctx.get("feed_stale_until") or 0.0) > time.time() else None,
             },
             "open_positions_on_this_game": open_here,
             "markets_ranked_by_net_ev": markets,
