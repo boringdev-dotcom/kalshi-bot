@@ -615,7 +615,7 @@ class Brain:
         if not self.nba_watch_available:
             return None
         markets = self._live_board_markets(game, limit=24)
-        if not markets or not any(m["net_ev_cents"] > 0 for m in markets):
+        if not markets or not any(m["zone"] == "SAFE" and m["net_ev_cents"] >= 0.5 for m in markets):
             return None
 
         acct = self.engine.account()

@@ -63,6 +63,7 @@ class BetWatcher:
         now: float,
         ml_wake: Optional[str] = None,
         urgent: bool = False,
+        skip_routine: bool = False,
     ) -> Optional[str]:
         """Why the agent should look at this bet now, or None if it is not time."""
         st = self.states.setdefault(bet_id, WatchState())
@@ -98,6 +99,8 @@ class BetWatcher:
                 reasons.append(f"The model's win chance slid from {st.p_at_review:.0%} to {p_now:.0%} since your last look.")
         if reasons:
             return " ".join(reasons)
+        if skip_routine:
+            return None
         return "Routine check." if since >= st.every else None
 
     def ml_note(self, bet_id: int) -> Optional[dict[str, Any]]:

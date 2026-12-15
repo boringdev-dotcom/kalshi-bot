@@ -1973,6 +1973,11 @@ class Engine:
                 where = f"Q{game.period}" if game.period <= 4 else "overtime"
                 signature = f"{where}, risk {game.risk.level}"
                 urgent = bool((ml_read and (ml_read.get("recommend_sell") or ml_read.get("zone") == "DANGER")) or signal is not None)
+                skip_routine = bool(
+                    row.get("strategy_id") == "autonomous_brain"
+                    and ml_read is not None
+                    and ml_read.get("zone") == "SAFE"
+                )
                 why = self.watcher.why_now(
                     row["id"],
                     p_now=p_now,
@@ -1981,6 +1986,7 @@ class Engine:
                     now=now,
                     ml_wake=ml_wake,
                     urgent=urgent,
+                    skip_routine=skip_routine,
                 )
                 if why:
                     self.watcher.start(

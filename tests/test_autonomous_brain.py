@@ -271,6 +271,28 @@ def test_autonomous_open_seeds_watcher_no_instant_first_look():
         now=time.monotonic() + 2.0,
     )
     assert why is None
+    # Even 5 minutes later, if Apollo says SAFE (skip_routine=True) and nothing moved, stay quiet ($0 tokens)!
+    why_safe = engine.watcher.why_now(
+        pos["id"],
+        p_now=pos["p_win_entry"],
+        signature=f"Q{g.period}, risk {g.risk.level}",
+        alarm=False,
+        now=time.monotonic() + 300.0,
+        skip_routine=True,
+    )
+    assert why_safe is None
+    # The moment Apollo wakes Watch on DANGER, it wakes immediately even with skip_routine=True!
+    why_danger = engine.watcher.why_now(
+        pos["id"],
+        p_now=pos["p_win_entry"] - 0.15,
+        signature=f"Q{g.period}, risk {g.risk.level}",
+        alarm=False,
+        now=time.monotonic() + 300.0,
+        ml_wake="Apollo Watch [DANGER]",
+        urgent=True,
+        skip_routine=True,
+    )
+    assert why_danger is not None and "DANGER" in why_danger
 
 
 def test_autonomous_scan_skips_when_feed_stale():
