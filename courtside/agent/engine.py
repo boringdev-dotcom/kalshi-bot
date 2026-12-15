@@ -70,9 +70,9 @@ LOCATION_EVERY_S = 300  # how often its date is read; more often once it has run
 LOCATION_EXPIRED_EVERY_S = 30
 APOLLO_CONFIRM_S = 3.5  # edge + score must hold across 2 live ticks (~4s) to defeat ESPN feed lag
 APOLLO_LIVE_BOOK_DROP_CENTS = 3  # abort live buy if Kalshi ask plunged >=3c below cached quote (adverse selection)
-BRAIN_SCAN_COOLDOWN_S = 45.0     # minimum cadence between autonomous Brain scans of the same live game
-BRAIN_ROUTINE_SCAN_S = 90.0      # routine Brain re-scan interval during live play
-BRAIN_SCORE_TRIGGER_PTS = 6      # score change that triggers a fresh Brain look after cooldown
+BRAIN_SCAN_COOLDOWN_S = 60.0     # minimum cadence between autonomous Brain scans of the same live game
+BRAIN_ROUTINE_SCAN_S = 180.0     # routine Brain re-scan interval during live play
+BRAIN_SCORE_TRIGGER_PTS = 8      # score change that triggers a fresh Brain look after cooldown
 TICKER_EXIT_COOLDOWN_S = 300.0   # cooldown before re-entering the exact same ticker after Watch sells it
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -1556,10 +1556,12 @@ class Engine:
             if seen_ask is None:
                 return
             limit_px = int(round(seen_ask))
+            if not (80 <= limit_px <= 95):
+                return
 
             # Execution integrity check: guard against stale quotes in both paper and live modes
             cur_ask = rung.ask(side)
-            if cur_ask is not None and (cur_ask > limit_px + 2 or (limit_px - cur_ask) >= 4):
+            if cur_ask is not None and (cur_ask > 95 or cur_ask < 80 or cur_ask > limit_px + 2 or (limit_px - cur_ask) >= 4):
                 self._skip(
                     game,
                     Skip(
@@ -1575,7 +1577,7 @@ class Engine:
                 live_bid, live_ask = await self._live_quote(ticker, side)
                 if live_ask is None:
                     return
-                if live_ask > limit_px + 2 or (limit_px - live_ask) >= 4:
+                if live_ask > 95 or live_ask < 80 or live_ask > limit_px + 2 or (limit_px - live_ask) >= 4:
                     self._skip(
                         game,
                         Skip(
@@ -1939,9 +1941,10 @@ class Engine:
                         })
                     if ml_read["wake_claude"]:
                         top_d = "; ".join(d["text"] for d in ml_read.get("drivers") or [])
+                        z_tag = ml_read.get("zone") or "DANGER"
                         ml_wake = (
-                            f"Apollo Watch alert: calibrated win chance is {ml_read['p_win']:.0%} vs {bid}c bid "
-                            f"(3-min burst risk {ml_read['burst_prob']:.0%})"
+                            f"Apollo Watch [{z_tag}]: calibrated win chance is {ml_read['p_win']:.0%} vs {bid}c bid "
+                            f"(sell advantage {ml_read['sell_advantage_cents']:+.1f}c, 3-min burst risk {ml_read['burst_prob']:.0%})"
                             + (f"; drivers: {top_d}." if top_d else ".")
                         )
 
@@ -1969,7 +1972,7 @@ class Engine:
             if claude and not game.simulated:
                 where = f"Q{game.period}" if game.period <= 4 else "overtime"
                 signature = f"{where}, risk {game.risk.level}"
-                urgent = bool((ml_read and ml_read.get("recommend_sell")) or signal is not None)
+                urgent = bool((ml_read and (ml_read.get("recommend_sell") or ml_read.get("zone") == "DANGER")) or signal is not None)
                 why = self.watcher.why_now(
                     row["id"],
                     p_now=p_now,

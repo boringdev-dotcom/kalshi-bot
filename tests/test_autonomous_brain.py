@@ -34,15 +34,17 @@ def _game_with_board() -> Game:
         q_period=2, q_total_mean=61.0, q_total_sd=4.5, q_margin_mean=1.0, q_margin_sd=4.0,
     )
     g.ladder = [
+        Rung(ticker="KXNBATOTAL-BOSNYK-235", strike=235.5, segment="game", kind="total",
+             no_ask=85, no_bid=83, yes_ask=17, yes_bid=15, p_under=0.90, volume=500.0),
         Rung(ticker="KXNBATOTAL-BOSNYK-225", strike=225.5, segment="game", kind="total",
              no_ask=76, no_bid=74, yes_ask=26, yes_bid=24, p_under=0.81, volume=500.0),
     ]
     g.quarter_markets = {
         "q2": {
             "total": [
-                # Notice: Q2 5:30 (previously blocked by hardcoded Q2 4:30 rule!), Over at 66c (previously blocked by Under-only & 82-90c rules!)
-                Rung(ticker="KXNBA2QTOTAL-BOSNYK-58", strike=58.5, segment="q2", kind="total",
-                     no_ask=36, no_bid=34, yes_ask=66, yes_bid=64, p_under=0.25, volume=400.0),
+                # Notice: Q2 5:30 Over in 80-95c band (84c ask, Apollo 89% -> SAFE zone + positive EV!)
+                Rung(ticker="KXNBA2QTOTAL-BOSNYK-52", strike=52.5, segment="q2", kind="total",
+                     no_ask=18, no_bid=16, yes_ask=84, yes_bid=82, p_under=0.11, volume=400.0),
             ],
             "spread": [],
         }
@@ -73,7 +75,7 @@ def test_apollo_v3_calibration_reduces_tail_overconfidence_and_stays_monotonic(t
     assert pred.calibrate_prob("unknown_family", 0.87) == 0.87
 
 
-def test_brain_live_board_exposes_overs_and_unders_across_all_quarters_with_net_ev():
+def test_brain_live_board_exposes_80_to_95c_overs_and_unders_with_safe_zone():
     engine = make_engine()
     brain = Brain(engine.cfg, engine)
     g = _game_with_board()
@@ -81,15 +83,18 @@ def test_brain_live_board_exposes_overs_and_unders_across_all_quarters_with_net_
 
     board = brain._live_board_markets(g)
     keys = {(m["ticker"], m["side"]) for m in board}
-    assert ("KXNBA2QTOTAL-BOSNYK-58", "over") in keys
-    assert ("KXNBATOTAL-BOSNYK-225", "under") in keys
-    q2_over = next(m for m in board if m["ticker"] == "KXNBA2QTOTAL-BOSNYK-58" and m["side"] == "over")
-    assert q2_over["apollo_p_win"] == 0.75
-    assert q2_over["ask_cents"] == 66
-    assert q2_over["net_ev_cents"] > 7.0  # 75 - 66 - ~1.57 fee = +7.43c net EV!
+    assert ("KXNBA2QTOTAL-BOSNYK-52", "over") in keys
+    assert ("KXNBATOTAL-BOSNYK-235", "under") in keys
+    # 76c line is outside the 80-95c owner band and excluded from the board
+    assert ("KXNBATOTAL-BOSNYK-225", "under") not in keys
+    q2_over = next(m for m in board if m["ticker"] == "KXNBA2QTOTAL-BOSNYK-52" and m["side"] == "over")
+    assert q2_over["apollo_p_win"] == 0.89
+    assert q2_over["ask_cents"] == 84
+    assert q2_over["zone"] == "SAFE"
+    assert q2_over["net_ev_cents"] > 3.5  # 89 - 84 - ~0.94 fee = +4.06c net EV!
 
 
-def test_autonomous_brain_trades_any_market_side_price_without_strategy_if_else():
+def test_autonomous_brain_trades_80_to_95c_over_and_allows_stacking_on_same_game():
     engine = make_engine()
     asyncio.run(engine.update_settings({
         "agent_enabled": True,
@@ -101,44 +106,56 @@ def test_autonomous_brain_trades_any_market_side_price_without_strategy_if_else(
     g = _game_with_board()
     engine.games, engine.by_id = [g], {g.id: g}
 
+    picks = iter([
+        {
+            "action": "buy",
+            "ticker": "KXNBA2QTOTAL-BOSNYK-52",
+            "side": "over",
+            "stake_dollars": 35.0,
+            "confidence": 0.89,
+            "reasoning": "Fast Q2 tempo with SAFE zone +4.1c net EV on Over 52.5.",
+            "_markets": {"KXNBA2QTOTAL-BOSNYK-52:over": {"ask_cents": 84, "apollo_p_win": 0.89, "net_ev_cents": 4.06}},
+            "_memory_ids": [],
+            "_reviewer": "GPT-5.6 Sol",
+        },
+        {
+            "action": "buy",
+            "ticker": "KXNBATOTAL-BOSNYK-235",
+            "side": "under",
+            "stake_dollars": 15.0,
+            "confidence": 0.90,
+            "reasoning": "Stacking full-game SAFE zone Under 235.5 at 85c on the same game.",
+            "_markets": {"KXNBATOTAL-BOSNYK-235:under": {"ask_cents": 85, "apollo_p_win": 0.90, "net_ev_cents": 4.11}},
+            "_memory_ids": [],
+            "_reviewer": "GPT-5.6 Sol",
+        },
+    ])
+
     class FakeAutonomousBrain:
         available = True
         nba_watch_available = True
 
         async def decide_trade(self, game):
-            # Picks Q2 5:30 OVER at 66c with $35 requested -> engine clamps to $20 hard safety cap, zero strategy veto!
-            return {
-                "action": "buy",
-                "ticker": "KXNBA2QTOTAL-BOSNYK-58",
-                "side": "over",
-                "stake_dollars": 35.0,
-                "confidence": 0.76,
-                "reasoning": "Fast Q2 tempo with starters returning and +7.4c net EV on Over 58.5.",
-                "_markets": {
-                    "KXNBA2QTOTAL-BOSNYK-58:over": {
-                        "ask_cents": 66, "apollo_p_win": 0.75, "net_ev_cents": 7.43
-                    }
-                },
-                "_memory_ids": [],
-                "_reviewer": "GPT-5.6 Sol",
-            }
+            return next(picks)
 
     engine.brain = FakeAutonomousBrain()
 
     async def run():
         await engine._scan_entries()
         await asyncio.sleep(0.05)
+        engine._brain_scan_state.pop(g.id, None)
+        await engine._scan_entries()
+        await asyncio.sleep(0.05)
 
     asyncio.run(run())
     positions = engine.positions_api()
-    assert len(positions) == 1
-    p = positions[0]
-    assert p["ticker"] == "KXNBA2QTOTAL-BOSNYK-58"
-    assert p["side"] == "over"
-    assert p["entry_price"] == 66
-    assert p["strategy_id"] == "autonomous_brain"
-    assert p["watch"] is True
-    assert p["cost"] <= 20.01  # hard account safety cap enforced!
+    assert len(positions) == 2
+    by_tk = {p["ticker"]: p for p in positions}
+    assert by_tk["KXNBA2QTOTAL-BOSNYK-52"]["side"] == "over"
+    assert by_tk["KXNBA2QTOTAL-BOSNYK-52"]["entry_price"] == 84
+    assert by_tk["KXNBA2QTOTAL-BOSNYK-52"]["cost"] <= 20.01  # hard account safety cap enforced!
+    assert by_tk["KXNBATOTAL-BOSNYK-235"]["side"] == "under"
+    assert by_tk["KXNBATOTAL-BOSNYK-235"]["entry_price"] == 85
     engine._acted_at = 0.0
     assert "Autonomous Brain watching" in engine.agent_status()["focus"]
 
@@ -152,21 +169,21 @@ def test_autonomous_brain_watch_executes_sell_directly_without_python_overrides(
     rung = g.quarter_markets["q2"]["total"][0]
     pos = asyncio.run(
         engine.open_position(
-            g, rung, "over", 10, 66,
+            g, rung, "over", 10, 84,
             opened_by="agent", strategy_id="autonomous_brain", watch=True,
         )
     )
-    # Even at bid=70c (> 65c old floor) and recommend_sell=False, Autonomous Brain's sell verdict executes directly!
+    # Even at bid=70c and recommend_sell=False, Autonomous Brain's sell verdict executes directly!
     rung.yes_bid = 70
     st = engine.watcher.states.setdefault(pos["id"], WatchState())
-    st.ml_read = {"p_win": 0.75, "p_loss": 0.25, "hold_ev_cents": 75.0, "sell_ev_cents": 68.5, "sell_advantage_cents": -6.5, "wake_claude": False, "recommend_sell": False}
+    st.ml_read = {"zone": "DANGER", "p_win": 0.65, "p_loss": 0.35, "hold_ev_cents": 65.0, "sell_ev_cents": 68.5, "sell_advantage_cents": 3.5, "wake_claude": True, "recommend_sell": False}
 
     class DirectSellBrain:
         available = True
         nba_watch_available = True
 
         async def review_watched(self, game_id, bet, why):
-            return {"action": "sell", "win_chance": 0.55, "concern": "high", "reason": "Star PG just left with injury; locking 70c bid."}
+            return {"action": "sell", "win_chance": 0.55, "concern": "high", "reason": "Scoring stalled into DANGER zone; locking 70c bid."}
 
     engine.brain = DirectSellBrain()
     asyncio.run(engine._ask_about_bet(pos["id"], "Routine check."))
@@ -188,12 +205,12 @@ def test_autonomous_scan_skips_when_score_moves_during_llm_call():
             game.away.score += 3
             return {
                 "action": "buy",
-                "ticker": "KXNBA2QTOTAL-GSWCLE-56",
+                "ticker": "KXNBA2QTOTAL-BOSNYK-52",
                 "side": "over",
                 "stake_dollars": 15.0,
-                "confidence": 0.72,
-                "reasoning": "Q2 Over 55.5 looked good before the 3-pointer.",
-                "_markets": {"KXNBA2QTOTAL-GSWCLE-56:over": {"ask_cents": 66, "apollo_p_win": 0.72, "net_ev_cents": 4.4}},
+                "confidence": 0.89,
+                "reasoning": "Q2 Over 52.5 looked good before the 3-pointer.",
+                "_markets": {"KXNBA2QTOTAL-BOSNYK-52:over": {"ask_cents": 84, "apollo_p_win": 0.89, "net_ev_cents": 4.0}},
                 "_memory_ids": [],
                 "_reviewer": "GPT-5.6 Sol",
             }
@@ -214,17 +231,17 @@ def test_autonomous_scan_skips_when_ask_drops_adversely_in_paper_mode():
         nba_watch_available = True
 
         async def decide_trade(self, game):
-            # Ask collapses from 66c to 36c while LLM was thinking -> must skip adverse fill!
-            rung.yes_ask = 36
-            rung.yes_bid = 34
+            # Ask collapses from 84c to 72c while LLM was thinking -> must skip adverse fill!
+            rung.yes_ask = 72
+            rung.yes_bid = 70
             return {
                 "action": "buy",
-                "ticker": "KXNBA2QTOTAL-GSWCLE-56",
+                "ticker": "KXNBA2QTOTAL-BOSNYK-52",
                 "side": "over",
                 "stake_dollars": 15.0,
-                "confidence": 0.72,
-                "reasoning": "Thought ask was 66c.",
-                "_markets": {"KXNBA2QTOTAL-GSWCLE-56:over": {"ask_cents": 66, "apollo_p_win": 0.72, "net_ev_cents": 4.4}},
+                "confidence": 0.89,
+                "reasoning": "Thought ask was 84c.",
+                "_markets": {"KXNBA2QTOTAL-BOSNYK-52:over": {"ask_cents": 84, "apollo_p_win": 0.89, "net_ev_cents": 4.0}},
                 "_memory_ids": [],
                 "_reviewer": "GPT-5.6 Sol",
             }
@@ -241,7 +258,7 @@ def test_autonomous_open_seeds_watcher_no_instant_first_look():
     rung = g.quarter_markets["q2"]["total"][0]
     pos = asyncio.run(
         engine.open_position(
-            g, rung, "over", 10, 66,
+            g, rung, "over", 10, 84,
             opened_by="agent", strategy_id="autonomous_brain", watch=True,
         )
     )
@@ -284,7 +301,7 @@ def test_autonomous_exit_sets_ticker_cooldown():
     rung = g.quarter_markets["q2"]["total"][0]
     pos = asyncio.run(
         engine.open_position(
-            g, rung, "over", 10, 66,
+            g, rung, "over", 10, 84,
             opened_by="agent", strategy_id="autonomous_brain", watch=True,
         )
     )
@@ -301,9 +318,9 @@ def test_autonomous_exit_sets_ticker_cooldown():
                 "ticker": rung.ticker,
                 "side": "over",
                 "stake_dollars": 12.0,
-                "confidence": 0.72,
+                "confidence": 0.89,
                 "reasoning": "Re-enter same ticker immediately.",
-                "_markets": {f"{rung.ticker}:over": {"ask_cents": 66, "apollo_p_win": 0.72, "net_ev_cents": 4.4}},
+                "_markets": {f"{rung.ticker}:over": {"ask_cents": 84, "apollo_p_win": 0.89, "net_ev_cents": 4.0}},
                 "_memory_ids": [],
                 "_reviewer": "GPT-5.6 Sol",
             }

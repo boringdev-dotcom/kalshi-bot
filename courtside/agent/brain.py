@@ -155,34 +155,43 @@ FAVS_SCHEMA = {
     "additionalProperties": False,
 }
 
-WATCH_ASK = """You are watching an open prediction-market position in real time. Decide one thing: sell it now at the live bid, or hold.
+WATCH_ASK = """You are watching an open 80-95c NBA (or manual) prediction-market position in real time. Decide one thing: sell it now at the live bid, or hold.
 
-On live NBA games, **Apollo v3** (a calibrated 6,899-game LightGBM + 128-play Sequence Net + All-Quarter Counterfactual Watch model) gives you `ml_watch_read`:
+On live NBA games, **Apollo v3** (a calibrated 6,950-game LightGBM + 128-play Sequence Net + All-Quarter Counterfactual Watch model) gives you `ml_watch_read`:
+- `zone`: `"SAFE"`, `"CAUTION"`, or `"DANGER"` — whether historical similar games at this pace/score stayed safe or crossed into danger
 - `p_win` / `p_loss`: calibrated probability of winning/losing if held to settlement
 - `hold_ev_cents`: expected settlement value per contract (`p_win * 100`)
 - `sell_ev_cents`: exact live Kalshi bid proceeds per contract after Kalshi's taker fee
 - `sell_advantage_cents`: `sell_ev_cents - hold_ev_cents` (positive means selling beats holding on expected value)
-- `burst_prob` & `drivers`: short-term scoring burst danger and top pattern drivers
+- `burst_prob` & `drivers`: short-term scoring burst danger and top pattern drivers from 6,950 historical games
 
-You are in full control of NBA Autonomous Brain positions — there are no hardcoded Python sell/hold overrides blocking you. Synthesize Apollo's calibrated `hold_ev_cents` vs `sell_ev_cents` with live floor context from the play-by-play (runs and who answered them, foul trouble and early bonus, starters vs bench, late intentional fouling, overtime risk, and thin closing spreads).
-- **Avoid fee/spread churn:** Every early sell pays Kalshi's 7% taker fee a SECOND time plus the bid-ask spread (~3-6c total round-trip drag). Check `held_seconds` and `round_trip_fee_cents` — do NOT panic-sell a freshly opened position after 1-3 minutes over normal basketball noise or a tiny bid wobble, and never sell a winning position early for a tiny gross gain that turns negative after fees.
-- Sell only when the game has genuinely turned against the thesis (or late foul/OT cliff makes locking high-80s/90s profit clearly superior) AND exiting at `sell_now` clearly beats holding.
-- Hold through normal basketball variance (one or two baskets, temporary bid noise, or normal volatility on mid-priced bets) when holding still beats paying the spread and exit fee.
+You are in full control of NBA Autonomous Brain positions — there are no hardcoded Python sell/hold overrides blocking you. Follow the owner's Safe-Zone vs Danger-Zone discipline:
+- **SAFE ZONE → HOLD to 100c!** If the game pace is still going WITH your bet (`zone == "SAFE"`, no burst/drought turnaround, holding beats selling), do NOT sell early over 1-2 baskets, temporary bid noise, or small fee-burning wobbles. Let safe favorites settle to 100c.
+- **DANGER ZONE → SELL FAST to protect capital!** On an 80-95c bet, one full 0c wipeout erases 5-15 wins. The moment the game clearly flips against your bet — e.g. teams suddenly scoring too quickly against an Under (fast 3s, early bonus, rising burst danger, close-game OT/fouling) OR scoring suddenly dying against an Over (long drought, benches/garbage time stalling pace) — AND `ml_watch_read` flips to `"DANGER"` or `sell_ev_cents` clearly beats `hold_ev_cents` while you can still recover 50-82c, **SELL NOW** rather than riding to 0c.
+- **Avoid pointless churn:** Check `held_seconds` and `round_trip_fee_cents` — never dump a freshly entered bet after 1-2 minutes unless the floor genuinely broke into the danger zone.
 
 In soccer: read the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, and a keeper making saves. CRITICAL for soccer Unders: unlike basketball, a single goal is an instant cliff that drops the bid straight to 0c with zero chance to sell afterward, and the Poisson clock model does NOT account for VAR or injury stoppage time. When `goals_before_instant_loss` is 1 (e.g. 2 goals already scored on Under 2.5) and the match shows attacking pressure, a fresh equalizer, VAR stoppage time, or an open game, actively prefer selling into a live bid to protect the owner's stake rather than riding a binary cliff to 0c. Otherwise, sell only when the match has clearly turned against the bet and selling beats holding.
 
 concern says how soon you want to look again: high if the next minute or two could decide it, medium if worth monitoring closely, low if safe. reason is one or two plain sentences naming the specific factors that decided it."""
 
-AUTONOMOUS_TRADE_SYSTEM = """You are the autonomous portfolio manager of a live NBA prediction-market desk on Kalshi.
-There are NO hardcoded strategy rules restricting your market choice, side, timing window, or price band — you have full control over whether to pass or trade, which market & side (Full-Game Total, Q1-Q4 Quarter Total, or Spread — Over OR Under) to buy, and how much to stake inside the owner's hard risk caps.
+BRAIN_MIN_ASK = 80
+BRAIN_MAX_ASK = 95
+BRAIN_MAX_SPREAD_CENTS = 6
+BRAIN_MIN_VOLUME = 100.0
 
-How to make consistently profitable decisions:
-1. Anchor on **Apollo v3** (calibrated 6,899-game LightGBM + 128-play Sequence Net) and live **Sharp Sportsbook Consensus** (`Pinnacle + FanDuel + DK + BetMGM`). Every candidate market already shows `apollo_p_win`, `ask_cents`, `bid_cents`, `spread_cents`, Kalshi's taker `fee_cents`, `net_ev_cents` (`apollo_p_win * 100 - ask - fee`), and `ask_delta_30s` (how much the ask moved in the last ~30s while the ESPN score was unchanged).
-2. **CRITICAL — Beware ESPN vs Live-TV Feed Lag:** Kalshi market makers update in <1 second from live TV while ESPN's scoreboard can lag 15-45 seconds. If `feed_stale` is true, if `ask_delta_30s` just dropped sharply (e.g. -4c or worse) while the score hasn't moved, or if `kalshi_implied_total` / `kalshi_implied_q_total` / `kalshi_implied_margin` already diverged sharply from ESPN/Apollo (making an ask look "+8c to +15c cheap", especially on 20-45c lines or quarter spreads), that is almost always an **unreported basket**, NOT free money — **PASS** and wait for ESPN to catch up!
-3. Layer in real-time basketball judgment from the play-by-play, fouls/bonus, starters vs bench, pace shifts, shooting luck, and overtime risk.
-4. Respect payoff asymmetry and round-trip friction: paying 88-90c risks ~9x the reward; buying speculative 20-40c longshots on thin spreads gets picked off by feed lag and eats 3-6c in spread + double fees if exited early. Focus on clean, liquid, stable positive-EV spots you are comfortable holding.
-5. Size stakes proportionally to conviction, edge quality, and risk/reward asymmetry (conservative fractional Kelly — smaller on volatile bets, zero if edge looks like feed lag or thin-book noise).
-6. Passing is always valid and preferred — take only your highest-conviction spots rather than churning dozens of marginal trades. Never duplicate correlated exposure you already hold on the same game.
+AUTONOMOUS_TRADE_SYSTEM = """You are the autonomous portfolio manager of a live NBA prediction-market desk on Kalshi, running the owner's **80-95c Safe-Zone Strategy** (Overs AND Unders, Full-Game + active Quarters, Totals + Spreads).
+Inside the 80-95c band, you have full control over whether to pass or buy, which market & side (Over OR Under, Total OR Spread, Full-Game OR Quarter) to enter, whether to stack another safe position on the same game, and how much to stake inside the owner's hard risk caps.
+
+How to make consistently profitable 80-95c decisions:
+1. **Safe Zone vs Danger Zone (Apollo v3 trained on 6,950 NBA games):** Every candidate market shows `apollo_p_win`, `ask_cents` (80-95c), `bid_cents`, `spread_cents`, Kalshi's small `fee_cents`, `net_ev_cents` (`apollo_p_win * 100 - ask - fee`), `ask_delta_30s`, and Apollo's `zone` (`"SAFE"`, `"CAUTION"`, `"DANGER"`) + `zone_signals` (pace acceleration, 3-min burst danger, drought duration, bonus fouls, OT risk, blowout/garbage time).
+2. **Observe game flow first:** Let a quarter or game establish its real pace and rhythm (avoid firing blindly in the opening ~2 minutes of a quarter/game before floor trends show).
+3. **Enter ONLY in the SAFE ZONE with real positive EV:**
+   - **Unders (80-95c):** Require slow/controlled pace, low 3-min burst danger, comfortable cushion, and NO hidden traps (no early foul bonus, no hot shooting run, no close-game OT danger on full-game totals).
+   - **Overs (80-95c):** Require fast/sustained pace, active scoring, early bonus / foul-game tailwinds, and NO stalling traps (no prolonged scoring drought, no blowout benches slowing the clock).
+   - **Extra discipline at 90-95c:** Paying 91-95c risks 10x-19x your profit, so ONLY enter 90-95c when `zone == "SAFE"`, `net_ev_cents > 0` (`apollo_p_win` genuinely 93-97%+), and the floor shows zero danger flags.
+4. **Stacking on the same game IS encouraged when warranted:** If a game is unmistakably in the SAFE ZONE (e.g. a slow grind or blowout supporting both a Quarter Under and Full-Game Under, or another safe strike), you may stack additional positions on the same game up to the owner's hard caps (`max_open_positions`, `max_total_exposure`) without duplicating the exact same ticker.
+5. **Beware ESPN vs Live-TV Feed Lag:** Kalshi updates in <1s while ESPN can lag 15-45s. If `feed_stale` is true, if `ask_delta_30s <= -3c` on an unchanged score, or if `kalshi_implied_total` / `kalshi_implied_margin` already diverged sharply against your side, that is an **unreported basket**, NOT free edge — **PASS** until ESPN catches up!
+6. Passing is always valid when nothing is cleanly in the SAFE ZONE with positive post-fee EV. Size stakes conservatively within `max_stake_per_trade` (smaller on 90-95c or stacked exposure).
 
 Respond with valid JSON matching the schema. If passing, set action="pass", ticker="", side="under", stake_dollars=0."""
 
@@ -452,9 +461,93 @@ class Brain:
                         yield delta
 
     # ---------------------------------------------------------- autonomous NBA Brain
+    @staticmethod
+    def _assess_zone(game: Game, rung: Any, side: str, p_win: float) -> tuple[str, list[str]]:
+        """Classify a live 80-95c candidate as SAFE / CAUTION / DANGER using Apollo v3's
+        6,950-game learned pace, burst, drought, foul-bonus, and OT signals."""
+        signals: list[str] = []
+        danger = 0
+        caution = 0
+        pred = getattr(game, "ml_pred", None)
+        burst = float(pred.burst_prob) if pred is not None else 0.0
+        p_ot = float(pred.p_ot) if pred is not None else (game.projection.p_ot if game.projection else 0.0)
+        feat = getattr(pred, "feat", None) if pred is not None else None
+        pace_accel = drought_s = bonus_cnt = blowout = close_late = 0.0
+        if feat is not None:
+            try:
+                from ..ml.features import FEATURE_INDEX
+                pace_accel = float(feat[FEATURE_INDEX["pace_accel_3m"]])
+                drought_s = float(feat[FEATURE_INDEX["drought_secs"]])
+                bonus_cnt = float(feat[FEATURE_INDEX["in_bonus_count"]])
+                blowout = float(feat[FEATURE_INDEX["blowout_garbage_score"]])
+                close_late = float(feat[FEATURE_INDEX["close_late_intensity"]])
+            except Exception:
+                pass
+
+        if rung.kind == "total":
+            if side == "under":
+                if burst >= 0.42:
+                    danger += 1
+                    signals.append(f"high 3m burst danger ({burst:.0%})")
+                elif burst >= 0.30:
+                    caution += 1
+                    signals.append(f"elevated 3m burst ({burst:.0%})")
+                else:
+                    signals.append(f"low burst ({burst:.0%})")
+                if rung.segment == "game" and p_ot >= 0.12:
+                    danger += 1
+                    signals.append(f"OT danger ({p_ot:.0%})")
+                elif rung.segment == "game" and p_ot >= 0.07:
+                    caution += 1
+                    signals.append(f"moderate OT risk ({p_ot:.0%})")
+                if pace_accel >= 2.0:
+                    caution += 1
+                    signals.append(f"pace accelerating ({pace_accel:+.1f})")
+                elif pace_accel <= -1.0:
+                    signals.append(f"pace slowing ({pace_accel:+.1f})")
+                if bonus_cnt >= 2.0:
+                    caution += 1
+                    signals.append("both teams in bonus")
+                if close_late >= 0.5 and game.period == 4:
+                    caution += 1
+                    signals.append("close-Q4 foul-game risk")
+                if blowout >= 0.5:
+                    signals.append("blowout/garbage-time tailwind")
+            else:  # Over
+                if drought_s >= 120.0:
+                    danger += 1
+                    signals.append(f"scoring drought ({int(drought_s)}s)")
+                elif drought_s >= 75.0:
+                    caution += 1
+                    signals.append(f"slow stretch ({int(drought_s)}s)")
+                if pace_accel <= -2.0:
+                    caution += 1
+                    signals.append(f"pace dropping ({pace_accel:+.1f})")
+                elif pace_accel >= 1.0:
+                    signals.append(f"fast pace ({pace_accel:+.1f})")
+                if blowout >= 0.6:
+                    caution += 1
+                    signals.append("blowout bench/clock-milk risk")
+                if burst >= 0.35:
+                    signals.append(f"burst tailwind ({burst:.0%})")
+                if bonus_cnt >= 1.0:
+                    signals.append("bonus free-throw tailwind")
+        else:  # Spread
+            if game.margin <= 4 and game.period >= 4:
+                caution += 1
+                signals.append("tight late-game margin volatility")
+            elif blowout >= 0.5:
+                signals.append("stable blowout margin")
+
+        if p_win < 0.80:
+            danger += 1
+            signals.append(f"Apollo win chance {p_win:.1%} below 80%")
+        zone = "DANGER" if danger >= 1 else ("CAUTION" if caution >= 2 else "SAFE")
+        return zone, signals[:4]
+
     def _live_board_markets(self, game: Game, limit: int = 24) -> list[dict[str, Any]]:
-        """Every tradable live Kalshi market side on `game` (Totals + Spreads, Overs + Unders),
-        scored with calibrated Apollo probability and exact net EV after Kalshi taker fee."""
+        """Every tradable 80-95c live Kalshi market side on `game` (Totals + Spreads, Overs + Unders),
+        scored with calibrated Apollo v3 probability, Safe/Danger zone, and exact net EV after Kalshi fee."""
         items: list[dict[str, Any]] = []
         ctx = game.context or {}
         ask_deltas = ctx.get("ask_delta_30s") or {}
@@ -473,19 +566,20 @@ class Brain:
 
         for rungs, proj_mean in groups:
             for r in rungs:
-                if r.p_under is None or r.volume <= 0:
+                if r.p_under is None or r.volume < BRAIN_MIN_VOLUME:
                     continue
                 for side, ask, bid, p_win in (
                     ("under", r.no_ask, r.no_bid, float(r.p_under)),
                     ("over", r.yes_ask, r.yes_bid, 1.0 - float(r.p_under)),
                 ):
-                    if ask is None or bid is None or not (10 <= ask <= 93):
+                    if ask is None or bid is None or not (BRAIN_MIN_ASK <= ask <= BRAIN_MAX_ASK):
                         continue
                     spread = ask - bid
-                    if spread > 12:
+                    if spread > BRAIN_MAX_SPREAD_CENTS:
                         continue
                     fee_c = 7.0 * (ask / 100.0) * (1.0 - ask / 100.0)
                     net_ev_c = p_win * 100.0 - ask - fee_c
+                    zone, zone_signals = self._assess_zone(game, r, side, p_win)
                     row: dict[str, Any] = {
                         "ticker": r.ticker,
                         "label": r.position_label(side),
@@ -500,6 +594,8 @@ class Brain:
                         "apollo_p_win": round(p_win, 4),
                         "fee_cents": round(fee_c, 2),
                         "net_ev_cents": round(net_ev_c, 2),
+                        "zone": zone,
+                        "zone_signals": zone_signals,
                     }
                     d30 = ask_deltas.get(f"{r.ticker}:{side}")
                     if d30 is not None:
@@ -508,7 +604,7 @@ class Brain:
                         row["cushion_pts"] = round((r.strike - proj_mean) if side == "under" else (proj_mean - r.strike), 1)
                     items.append(row)
 
-        items.sort(key=lambda x: (-x["net_ev_cents"], -x["volume"]))
+        items.sort(key=lambda x: (0 if x["zone"] == "SAFE" else (1 if x["zone"] == "CAUTION" else 2), -x["net_ev_cents"], -x["volume"]))
         return items[:limit]
 
     async def decide_trade(self, game: Game) -> Optional[dict[str, Any]]:
@@ -519,7 +615,7 @@ class Brain:
         if not self.nba_watch_available:
             return None
         markets = self._live_board_markets(game, limit=24)
-        if not markets:
+        if not markets or not any(m["net_ev_cents"] > 0 for m in markets):
             return None
 
         acct = self.engine.account()

@@ -412,18 +412,29 @@ class NBAPredictor:
         min_edge = float(pol.get("edge_cents", 2.5))
         wake_lp = float(self.watch_meta.get("wake_claude_loss_prob", 0.45))
 
-        wake_claude = (
-            bid_edge_cents >= 3.0
-            or p_drop >= 0.12
-            or (in_trained_band and p_loss >= wake_lp and p_drop >= 0.05)
-            or (in_trained_band and pred.burst_prob >= 0.45 and is_tot == 1.0 and is_under == 1.0)
-        )
+        drought_s = float(feat[FEATURE_INDEX["drought_secs"]])
+        burst_danger = is_tot == 1.0 and is_under == 1.0 and pred.burst_prob >= 0.45 and p_drop >= 0.04
+        drought_danger = is_tot == 1.0 and is_under == 0.0 and drought_s >= 110.0 and p_drop >= 0.04
+
         recommend_sell = (
             bid_edge_cents >= min_edge
             and (p_loss >= min_lp if in_trained_band else p_drop >= 0.15)
         )
+        if recommend_sell or bid_edge_cents >= 3.0 or (in_trained_band and p_loss >= 0.35 and p_drop >= 0.08) or burst_danger or drought_danger:
+            zone = "DANGER"
+        elif p_drop >= 0.07 or bid_edge_cents >= 0.5 or (in_trained_band and p_loss >= 0.22 and p_drop >= 0.04):
+            zone = "CAUTION"
+        else:
+            zone = "SAFE"
+
+        wake_claude = (
+            zone == "DANGER"
+            or p_drop >= 0.12
+            or (in_trained_band and p_loss >= wake_lp and p_drop >= 0.05)
+        )
 
         return {
+            "zone": zone,
             "p_loss": round(p_loss, 4),
             "p_win": round(p_win, 4),
             "hold_ev_cents": round(hold_ev_cents, 2),
