@@ -420,15 +420,16 @@ class NBAPredictor:
             bid_edge_cents >= min_edge
             and (p_loss >= min_lp if in_trained_band else p_drop >= 0.15)
         )
-        if recommend_sell or bid_edge_cents >= 3.0 or (in_trained_band and p_loss >= 0.35 and p_drop >= 0.08) or burst_danger or drought_danger:
+        if recommend_sell or (in_trained_band and p_loss >= 0.35 and p_drop >= 0.08) or burst_danger or drought_danger:
             zone = "DANGER"
-        elif p_drop >= 0.07 or bid_edge_cents >= 0.5 or (in_trained_band and p_loss >= 0.22 and p_drop >= 0.04):
+        elif bid_edge_cents >= 3.0 or p_drop >= 0.07 or (in_trained_band and p_loss >= 0.22 and p_drop >= 0.04):
             zone = "CAUTION"
         else:
             zone = "SAFE"
 
         wake_claude = (
             zone == "DANGER"
+            or (zone == "CAUTION" and bid_edge_cents >= 4.0 and p_drop >= 0.06)
             or p_drop >= 0.12
             or (in_trained_band and p_loss >= wake_lp and p_drop >= 0.05)
         )

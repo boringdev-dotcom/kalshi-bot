@@ -394,3 +394,36 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
     assert res is not None
     assert res["wake_claude"] is False
     assert res["recommend_sell"] is False
+
+    # Healthy ~82% favorite with a high 87c bid must NOT be stamped DANGER (should stay SAFE/CAUTION).
+    res_healthy = pred_model.score_watch(
+        pred=pred,
+        p_now=0.83,
+        p_entry=0.86,
+        p_prev=0.84,
+        p_3step=0.85,
+        p_min=0.83,
+        bid_cents=87,
+        segment="q2",
+        kind="total",
+        side="under",
+    )
+    assert res_healthy is not None
+    assert res_healthy["zone"] != "DANGER"
+
+    # Real breakdown (win chance plunges from 88% to 55%) MUST immediately flag DANGER and wake Watch!
+    res_danger = pred_model.score_watch(
+        pred=pred,
+        p_now=0.55,
+        p_entry=0.88,
+        p_prev=0.70,
+        p_3step=0.82,
+        p_min=0.55,
+        bid_cents=62,
+        segment="q2",
+        kind="total",
+        side="under",
+    )
+    assert res_danger is not None
+    assert res_danger["zone"] == "DANGER"
+    assert res_danger["wake_claude"] is True
