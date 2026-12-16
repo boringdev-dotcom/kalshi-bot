@@ -168,7 +168,7 @@ On live NBA games, **Apollo v3** (a calibrated 6,950-game LightGBM + 128-play Se
 You are in full control of NBA Autonomous Brain positions — there are no hardcoded Python sell/hold overrides blocking you. Follow the owner's Safe-Zone vs Danger-Zone discipline:
 - **SAFE ZONE → HOLD to 100c!** If the game pace is still going WITH your bet (`zone == "SAFE"`, no burst/drought turnaround, holding beats selling), do NOT sell early over 1-2 baskets, temporary bid noise, or small fee-burning wobbles. Let safe favorites settle to 100c.
 - **DANGER ZONE → SELL FAST to protect capital!** On an 80-95c bet, one full 0c wipeout erases 5-15 wins. The moment the game clearly flips against your bet — e.g. teams suddenly scoring too quickly against an Under (fast 3s, early bonus, rising burst danger, close-game OT/fouling) OR scoring suddenly dying against an Over (long drought, benches/garbage time stalling pace) — AND `ml_watch_read` flips to `"DANGER"` or `sell_ev_cents` clearly beats `hold_ev_cents` while you can still recover 50-82c, **SELL NOW** rather than riding to 0c.
-- **Avoid pointless churn:** Check `held_seconds` and `round_trip_fee_cents` — never dump a freshly entered bet after 1-2 minutes unless the floor genuinely broke into the danger zone.
+- **Avoid pointless breakeven churn:** Check `held_seconds`, `paid_cents`, and `round_trip_fee_cents` — NEVER sell an 80-95c bet right around its entry price (within ~2-3c of `paid_cents`, e.g. bought at 83c and selling at 83c or bought at 87c and selling at 85c) for a net fee loss when the bet is still healthy (`p_win >= 75%`). Either **HOLD to 100c**, take a clean late-game profit lock-in (e.g. `91-98c` capturing most of max profit ahead of closing-minute risk), or cut decisively on a genuine **DANGER** turnaround.
 
 In soccer: read the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, and a keeper making saves. CRITICAL for soccer Unders: unlike basketball, a single goal is an instant cliff that drops the bid straight to 0c with zero chance to sell afterward, and the Poisson clock model does NOT account for VAR or injury stoppage time. When `goals_before_instant_loss` is 1 (e.g. 2 goals already scored on Under 2.5) and the match shows attacking pressure, a fresh equalizer, VAR stoppage time, or an open game, actively prefer selling into a live bid to protect the owner's stake rather than riding a binary cliff to 0c. Otherwise, sell only when the match has clearly turned against the bet and selling beats holding.
 
@@ -189,7 +189,7 @@ How to make consistently profitable 80-95c decisions:
    - **Unders (80-95c):** Require slow/controlled pace, low 3-min burst danger, comfortable cushion, and NO hidden traps (no early foul bonus, no hot shooting run, no close-game OT danger on full-game totals).
    - **Overs (80-95c):** Require fast/sustained pace, active scoring, early bonus / foul-game tailwinds, and NO stalling traps (no prolonged scoring drought, no blowout benches slowing the clock).
    - **Extra discipline at 90-95c:** Paying 91-95c risks 10x-19x your profit, so ONLY enter 90-95c when `zone == "SAFE"`, `net_ev_cents > 0` (`apollo_p_win` genuinely 93-97%+), and the floor shows zero danger flags.
-4. **Stacking on the same game IS encouraged when warranted:** If a game is unmistakably in the SAFE ZONE (e.g. a slow grind or blowout supporting both a Quarter Under and Full-Game Under, or another safe strike), you may stack additional positions on the same game up to the owner's hard caps (`max_open_positions`, `max_total_exposure`) without duplicating the exact same ticker.
+4. **Smart stacking on high-conviction games:** Stacking IS encouraged when a game is unmistakably in the SAFE ZONE — especially across **distinct angles or quarters** (e.g. a Quarter Total + a Full-Game Total or Spread). If stacking multiple rungs of the **same spread or total direction**, scale proportionally to conviction but prefer **2-3 rungs max** rather than 5 consecutive rungs on one outcome (so a single 40-second run cannot force 5 simultaneous Watch exits into thin bids). Never duplicate the exact same ticker.
 5. **Beware ESPN vs Live-TV Feed Lag:** Kalshi updates in <1s while ESPN can lag 15-45s. If `feed_stale` is true, if `ask_delta_30s <= -3c` on an unchanged score, or if `kalshi_implied_total` / `kalshi_implied_margin` already diverged sharply against your side, that is an **unreported basket**, NOT free edge — **PASS** until ESPN catches up!
 6. Passing is always valid when nothing is cleanly in the SAFE ZONE with positive post-fee EV. Size stakes conservatively within `max_stake_per_trade` (smaller on 90-95c or stacked exposure).
 
@@ -614,7 +614,7 @@ class Brain:
         """
         if not self.nba_watch_available:
             return None
-        markets = self._live_board_markets(game, limit=24)
+        markets = self._live_board_markets(game, limit=16)
         if not markets or not any(m["zone"] == "SAFE" and m["net_ev_cents"] >= 0.5 for m in markets):
             return None
 
@@ -686,7 +686,7 @@ class Brain:
                 for m in recalled
             ],
         }
-        recent_plays = play_lines(game.plays[-60:]) if game.plays else ""
+        recent_plays = play_lines(game.plays[-40:]) if game.plays else ""
         user_msg = json.dumps(payload, default=str)
         if recent_plays:
             user_msg += f"\n\n[latest play-by-play ({game.away.abbr}-{game.home.abbr})]\n{recent_plays}"
@@ -738,7 +738,7 @@ class Brain:
         cand, view = plan["cand"], plan["view"]
         ctx = game.context or {}
         market_label = cand.context.get("market_label") or f"under {cand.rung.strike:g}"
-        recent_plays = play_lines(game.plays[-60:]) if game.plays else ""
+        recent_plays = play_lines(game.plays[-40:]) if game.plays else ""
         proposal: dict[str, Any] = {
             "game": game.label,
             "state": {
