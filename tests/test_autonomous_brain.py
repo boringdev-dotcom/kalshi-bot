@@ -271,19 +271,19 @@ def test_autonomous_open_seeds_watcher_no_instant_first_look():
         now=time.monotonic() + 2.0,
     )
     assert why is None
-    # Even 5 minutes later, if ml_gated=True and quarter/risk label flips or win chance dips 10%,
-    # stay quiet ($0 tokens, no premature shakeouts)!
+    # Even 5 minutes later, if ml_gated=True and quarter/risk flips, hardcoded alarm fires,
+    # or win chance plunges >=22% WITHOUT Apollo firing ml_wake, stay silent ($0 tokens)!
     why_safe = engine.watcher.why_now(
         pos["id"],
-        p_now=pos["p_win_entry"] - 0.11,
-        signature="Q3, risk medium",
-        alarm=False,
+        p_now=pos["p_win_entry"] - 0.25,
+        signature="Q3, risk high",
+        alarm=True,
         now=time.monotonic() + 300.0,
         skip_routine=True,
         ml_gated=True,
     )
     assert why_safe is None
-    # The moment Apollo wakes Watch on DANGER (or >=20% plunge), it wakes immediately even with ml_gated=True!
+    # The moment Apollo itself flags DANGER (ml_wake), Watch wakes immediately!
     why_danger = engine.watcher.why_now(
         pos["id"],
         p_now=pos["p_win_entry"] - 0.22,
@@ -431,7 +431,25 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
     assert res_wobble["zone"] != "DANGER"
     assert res_wobble["wake_claude"] is False
 
-    # Real structural collapse (win chance plunges from 88% to 48%) MUST flag DANGER and wake Watch!
+    # Depressed bid (35c on a 48% coin flip -> negative sell EV): Apollo must NOT flag DANGER or wake Watch!
+    res_bad_bid = pred_model.score_watch(
+        pred=pred,
+        p_now=0.48,
+        p_entry=0.88,
+        p_prev=0.65,
+        p_3step=0.80,
+        p_min=0.48,
+        bid_cents=35,
+        segment="q2",
+        kind="total",
+        side="under",
+    )
+    assert res_bad_bid is not None
+    assert res_bad_bid["recommend_sell"] is False
+    assert res_bad_bid["zone"] != "DANGER"
+    assert res_bad_bid["wake_claude"] is False
+
+    # Real Apollo recommend_sell (win chance ~48% vs generous 58c bid) MUST flag DANGER and wake Watch!
     res_danger = pred_model.score_watch(
         pred=pred,
         p_now=0.48,
@@ -445,5 +463,6 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
         side="under",
     )
     assert res_danger is not None
+    assert res_danger["recommend_sell"] is True
     assert res_danger["zone"] == "DANGER"
     assert res_danger["wake_claude"] is True

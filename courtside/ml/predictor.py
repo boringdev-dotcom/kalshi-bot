@@ -410,28 +410,23 @@ class NBAPredictor:
         pol = self.watch_meta.get("direct_policy", {})
         min_lp = float(pol.get("min_loss_prob", 0.65))
         min_edge = float(pol.get("edge_cents", 2.5))
-        wake_lp = float(self.watch_meta.get("wake_claude_loss_prob", 0.45))
+        wake_lp = float(self.watch_meta.get("wake_claude_loss_prob", 0.30))
 
-        drought_s = float(feat[FEATURE_INDEX["drought_secs"]])
-        burst_danger = is_tot == 1.0 and is_under == 1.0 and pred.burst_prob >= 0.50 and p_drop >= 0.10
-        drought_danger = is_tot == 1.0 and is_under == 0.0 and drought_s >= 140.0 and p_drop >= 0.10
-
+        # Pure Apollo Watch flagging: watch_loss.lgb already ingests all 41 live features
+        # (win-chance trajectory, bid edge, burst_prob, drought_secs, pace, fouls, starters,
+        # blowout score, time left). No hand-coded burst/drought/drop overrides on top of it.
         recommend_sell = (
             bid_edge_cents >= min_edge
             and (p_loss >= min_lp if in_trained_band else p_drop >= 0.15)
         )
-        danger_lp = max(0.45, min_lp - 0.03)
-        if recommend_sell or (in_trained_band and p_loss >= danger_lp and p_drop >= 0.15) or burst_danger or drought_danger:
+        if recommend_sell:
             zone = "DANGER"
-        elif bid_edge_cents >= 3.0 or p_drop >= 0.10 or (in_trained_band and p_loss >= max(0.28, wake_lp) and p_drop >= 0.06):
+        elif (in_trained_band and p_loss >= wake_lp) or (not in_trained_band and p_drop >= 0.10):
             zone = "CAUTION"
         else:
             zone = "SAFE"
 
-        wake_claude = (
-            zone == "DANGER"
-            or (p_drop >= 0.20 and p_win < 0.65)
-        )
+        wake_claude = recommend_sell
 
         return {
             "zone": zone,

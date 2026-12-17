@@ -1975,14 +1975,16 @@ class Engine:
             if claude and not game.simulated:
                 where = f"Q{game.period}" if game.period <= 4 else "overtime"
                 signature = f"{where}, risk {game.risk.level}"
-                urgent = bool((ml_read and (ml_read.get("recommend_sell") or ml_read.get("zone") == "DANGER")) or signal is not None)
                 ml_gated = bool(row.get("strategy_id") == "autonomous_brain" and ml_read is not None)
-                skip_routine = bool(ml_gated and ml_read.get("zone") == "SAFE")
+                urgent = bool(ml_read.get("recommend_sell")) if ml_gated else bool(
+                    (ml_read and (ml_read.get("recommend_sell") or ml_read.get("zone") == "DANGER")) or signal is not None
+                )
+                skip_routine = bool(ml_gated)
                 why = self.watcher.why_now(
                     row["id"],
                     p_now=p_now,
                     signature=signature,
-                    alarm=signal is not None,
+                    alarm=False if ml_gated else (signal is not None),
                     now=now,
                     ml_wake=ml_wake,
                     urgent=urgent,

@@ -71,6 +71,17 @@ class BetWatcher:
         if st.task is not None and not st.task.done():
             return None
         since = now - st.reviewed_at
+        if ml_gated:
+            # Pure Apollo-gated mode: ONLY Apollo's trained watch_loss.lgb (ml_wake) wakes the LLM.
+            # No hardcoded alarm, plunge, slide, signature, or routine-timer wakeups.
+            if not ml_wake:
+                return None
+            fresh_urgent = urgent and not st.urgent_at_review
+            min_gap = URGENT_GAP_S if fresh_urgent else MIN_GAP_S
+            if since < min_gap:
+                return None
+            return ml_wake
+
         plunge = (
             p_now is not None
             and st.p_at_review is not None
@@ -89,23 +100,18 @@ class BetWatcher:
             reasons.append("Alarm: the price and the model have both moved hard against this bet.")
         if ml_wake:
             reasons.append(ml_wake)
-        if not ml_gated:
-            if signature != st.signature:
-                reasons.append(f"The game changed: now {signature} (was {st.signature}).")
-            if p_now is not None and st.p_at_review is not None and st.p_at_review - p_now >= SLIDE:
-                if plunge:
-                    reasons.append(
-                        f"Urgent plunge: the model's win chance dropped from {st.p_at_review:.0%} to {p_now:.0%} since your last look."
-                    )
-                else:
-                    reasons.append(f"The model's win chance slid from {st.p_at_review:.0%} to {p_now:.0%} since your last look.")
-        elif plunge and p_now is not None and st.p_at_review is not None:
-            reasons.append(
-                f"Urgent plunge: the model's win chance dropped from {st.p_at_review:.0%} to {p_now:.0%} since your last look."
-            )
+        if signature != st.signature:
+            reasons.append(f"The game changed: now {signature} (was {st.signature}).")
+        if p_now is not None and st.p_at_review is not None and st.p_at_review - p_now >= SLIDE:
+            if plunge:
+                reasons.append(
+                    f"Urgent plunge: the model's win chance dropped from {st.p_at_review:.0%} to {p_now:.0%} since your last look."
+                )
+            else:
+                reasons.append(f"The model's win chance slid from {st.p_at_review:.0%} to {p_now:.0%} since your last look.")
         if reasons:
             return " ".join(reasons)
-        if skip_routine or ml_gated:
+        if skip_routine:
             return None
         return "Routine check." if since >= st.every else None
 
