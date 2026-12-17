@@ -70,9 +70,10 @@ LOCATION_EVERY_S = 300  # how often its date is read; more often once it has run
 LOCATION_EXPIRED_EVERY_S = 30
 APOLLO_CONFIRM_S = 3.5  # edge + score must hold across 2 live ticks (~4s) to defeat ESPN feed lag
 APOLLO_LIVE_BOOK_DROP_CENTS = 3  # abort live buy if Kalshi ask plunged >=3c below cached quote (adverse selection)
-BRAIN_SCAN_COOLDOWN_S = 60.0     # minimum cadence between autonomous Brain scans of the same live game
-BRAIN_ROUTINE_SCAN_S = 180.0     # routine Brain re-scan interval during live play
-BRAIN_SCORE_TRIGGER_PTS = 8      # score change that triggers a fresh Brain look after cooldown
+BRAIN_SCAN_COOLDOWN_S = 120.0    # minimum cadence between autonomous Brain scans of the same live game
+BRAIN_STACKED_COOLDOWN_S = 180.0 # calmer scan cadence when already holding >=2 open positions on the same game
+BRAIN_ROUTINE_SCAN_S = 240.0     # routine Brain re-scan interval during live play
+BRAIN_SCORE_TRIGGER_PTS = 10     # score change that triggers a fresh Brain look after cooldown
 TICKER_EXIT_COOLDOWN_S = 300.0   # cooldown before re-entering the exact same ticker after Watch sells it
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -1290,11 +1291,13 @@ class Engine:
                         ))
                         continue
                     now_mono = time.monotonic()
+                    open_on_game = sum(1 for r in open_all if r["game_id"] == game.id)
+                    min_cd = BRAIN_STACKED_COOLDOWN_S if open_on_game >= 2 else BRAIN_SCAN_COOLDOWN_S
                     prev = self._brain_scan_state.get(game.id)
                     if prev is not None:
                         last_t, last_p, last_tot = prev
                         elapsed = now_mono - last_t
-                        if elapsed < BRAIN_SCAN_COOLDOWN_S:
+                        if elapsed < min_cd:
                             continue
                         changed = (game.period != last_p) or (abs(game.total - last_tot) >= BRAIN_SCORE_TRIGGER_PTS)
                         if not changed and elapsed < BRAIN_ROUTINE_SCAN_S:
@@ -1973,11 +1976,8 @@ class Engine:
                 where = f"Q{game.period}" if game.period <= 4 else "overtime"
                 signature = f"{where}, risk {game.risk.level}"
                 urgent = bool((ml_read and (ml_read.get("recommend_sell") or ml_read.get("zone") == "DANGER")) or signal is not None)
-                skip_routine = bool(
-                    row.get("strategy_id") == "autonomous_brain"
-                    and ml_read is not None
-                    and ml_read.get("zone") == "SAFE"
-                )
+                ml_gated = bool(row.get("strategy_id") == "autonomous_brain" and ml_read is not None)
+                skip_routine = bool(ml_gated and ml_read.get("zone") == "SAFE")
                 why = self.watcher.why_now(
                     row["id"],
                     p_now=p_now,
@@ -1987,6 +1987,7 @@ class Engine:
                     ml_wake=ml_wake,
                     urgent=urgent,
                     skip_routine=skip_routine,
+                    ml_gated=ml_gated,
                 )
                 if why:
                     self.watcher.start(

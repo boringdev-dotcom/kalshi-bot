@@ -271,26 +271,29 @@ def test_autonomous_open_seeds_watcher_no_instant_first_look():
         now=time.monotonic() + 2.0,
     )
     assert why is None
-    # Even 5 minutes later, if Apollo says SAFE (skip_routine=True) and nothing moved, stay quiet ($0 tokens)!
+    # Even 5 minutes later, if ml_gated=True and quarter/risk label flips or win chance dips 10%,
+    # stay quiet ($0 tokens, no premature shakeouts)!
     why_safe = engine.watcher.why_now(
         pos["id"],
-        p_now=pos["p_win_entry"],
-        signature=f"Q{g.period}, risk {g.risk.level}",
+        p_now=pos["p_win_entry"] - 0.11,
+        signature="Q3, risk medium",
         alarm=False,
         now=time.monotonic() + 300.0,
         skip_routine=True,
+        ml_gated=True,
     )
     assert why_safe is None
-    # The moment Apollo wakes Watch on DANGER, it wakes immediately even with skip_routine=True!
+    # The moment Apollo wakes Watch on DANGER (or >=20% plunge), it wakes immediately even with ml_gated=True!
     why_danger = engine.watcher.why_now(
         pos["id"],
-        p_now=pos["p_win_entry"] - 0.15,
-        signature=f"Q{g.period}, risk {g.risk.level}",
+        p_now=pos["p_win_entry"] - 0.22,
+        signature="Q3, risk high",
         alarm=False,
         now=time.monotonic() + 300.0,
         ml_wake="Apollo Watch [DANGER]",
         urgent=True,
         skip_routine=True,
+        ml_gated=True,
     )
     assert why_danger is not None and "DANGER" in why_danger
 
@@ -411,15 +414,32 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
     assert res_healthy is not None
     assert res_healthy["zone"] != "DANGER"
 
-    # Real breakdown (win chance plunges from 88% to 55%) MUST immediately flag DANGER and wake Watch!
+    # Mild wobble (88% -> 72%) is still a 72% favorite — must stay CAUTION/SAFE and NOT wake Watch!
+    res_wobble = pred_model.score_watch(
+        pred=pred,
+        p_now=0.72,
+        p_entry=0.88,
+        p_prev=0.78,
+        p_3step=0.84,
+        p_min=0.72,
+        bid_cents=73,
+        segment="q2",
+        kind="total",
+        side="under",
+    )
+    assert res_wobble is not None
+    assert res_wobble["zone"] != "DANGER"
+    assert res_wobble["wake_claude"] is False
+
+    # Real structural collapse (win chance plunges from 88% to 48%) MUST flag DANGER and wake Watch!
     res_danger = pred_model.score_watch(
         pred=pred,
-        p_now=0.55,
+        p_now=0.48,
         p_entry=0.88,
-        p_prev=0.70,
-        p_3step=0.82,
-        p_min=0.55,
-        bid_cents=62,
+        p_prev=0.65,
+        p_3step=0.80,
+        p_min=0.48,
+        bid_cents=58,
         segment="q2",
         kind="total",
         side="under",

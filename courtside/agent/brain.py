@@ -165,10 +165,10 @@ On live NBA games, **Apollo v3** (a calibrated 6,950-game LightGBM + 128-play Se
 - `sell_advantage_cents`: `sell_ev_cents - hold_ev_cents` (positive means selling beats holding on expected value)
 - `burst_prob` & `drivers`: short-term scoring burst danger and top pattern drivers from 6,950 historical games
 
-You are in full control of NBA Autonomous Brain positions — there are no hardcoded Python sell/hold overrides blocking you. Follow the owner's Safe-Zone vs Danger-Zone discipline:
-- **SAFE ZONE → HOLD to 100c!** If the game pace is still going WITH your bet (`zone == "SAFE"`, no burst/drought turnaround, holding beats selling), do NOT sell early over 1-2 baskets, temporary bid noise, or small fee-burning wobbles. Let safe favorites settle to 100c.
-- **DANGER ZONE → SELL FAST to protect capital!** On an 80-95c bet, one full 0c wipeout erases 5-15 wins. The moment the game clearly flips against your bet — e.g. teams suddenly scoring too quickly against an Under (fast 3s, early bonus, rising burst danger, close-game OT/fouling) OR scoring suddenly dying against an Over (long drought, benches/garbage time stalling pace) — AND `ml_watch_read` flips to `"DANGER"` or `sell_ev_cents` clearly beats `hold_ev_cents` while you can still recover 50-82c, **SELL NOW** rather than riding to 0c.
-- **Avoid pointless breakeven churn:** Check `held_seconds`, `paid_cents`, and `round_trip_fee_cents` — NEVER sell an 80-95c bet right around its entry price (within ~2-3c of `paid_cents`, e.g. bought at 83c and selling at 83c or bought at 87c and selling at 85c) for a net fee loss when the bet is still healthy (`p_win >= 75%`). Either **HOLD to 100c**, take a clean late-game profit lock-in (e.g. `91-98c` capturing most of max profit ahead of closing-minute risk), or cut decisively on a genuine **DANGER** turnaround.
+You are in full control of NBA Autonomous Brain positions — there are no hardcoded Python sell/hold overrides blocking you. Follow the owner's disciplined Hold-Unless-Collapsed rule:
+- **DEFAULT IS HOLD TO 100c!** Our 80-95c Safe-Zone entries win **~89-90%** of the time on live Kalshi. Selling early at 60-78c during a temporary 2-minute run destroys $2 in winners for every $1 saved, and selling healthy winners early at 88-97c pays double Kalshi fees and gives up free settlement profit.
+- **HOLD through normal basketball variance:** Even if the bid dips to 60-78c or a team hits two quick threes, **HOLD** unless the thesis has genuinely collapsed. Never dump a freshly entered bet after 1-4 minutes over normal scoring swings, and never sell a winning bet early at 88-97c unless an unmistakable closing-minute OT/foul cliff makes `sell_ev_cents` clearly beat `hold_ev_cents`.
+- **SELL ONLY ON STRUCTURAL COLLAPSE (`DANGER`):** Output `"sell"` ONLY when BOTH Apollo v3's trained Watch model (`recommend_sell == true`, OR calibrated `p_win < 55%` with `sell_ev_cents > hold_ev_cents`) AND the live play-by-play confirm a genuine breakdown (e.g., a team blowing a 15-20 pt lead with a sustained run, a quarter exploding far past pace with early bonus free throws, or a dead scoring drought killing an Over) where recovering 50-75c prevents a 0c wipeout.
 
 In soccer: read the run of play (who has had the shots and corners lately), a team chasing the game, red cards, substitutions, tired legs, and a keeper making saves. CRITICAL for soccer Unders: unlike basketball, a single goal is an instant cliff that drops the bid straight to 0c with zero chance to sell afterward, and the Poisson clock model does NOT account for VAR or injury stoppage time. When `goals_before_instant_loss` is 1 (e.g. 2 goals already scored on Under 2.5) and the match shows attacking pressure, a fresh equalizer, VAR stoppage time, or an open game, actively prefer selling into a live bid to protect the owner's stake rather than riding a binary cliff to 0c. Otherwise, sell only when the match has clearly turned against the bet and selling beats holding.
 
@@ -614,7 +614,7 @@ class Brain:
         """
         if not self.nba_watch_available:
             return None
-        markets = self._live_board_markets(game, limit=16)
+        markets = self._live_board_markets(game, limit=12)
         if not markets or not any(m["zone"] == "SAFE" and m["net_ev_cents"] >= 0.5 for m in markets):
             return None
 
@@ -686,7 +686,7 @@ class Brain:
                 for m in recalled
             ],
         }
-        recent_plays = play_lines(game.plays[-40:]) if game.plays else ""
+        recent_plays = play_lines(game.plays[-25:]) if game.plays else ""
         user_msg = json.dumps(payload, default=str)
         if recent_plays:
             user_msg += f"\n\n[latest play-by-play ({game.away.abbr}-{game.home.abbr})]\n{recent_plays}"
@@ -1030,23 +1030,26 @@ class Brain:
         if not use_openrouter and not self.available:
             return None
         try:
-            _, context = self.context(game_id, tail=150)
+            _, context = self.context(game_id, tail=150 if is_soccer else 35)
         except ValueError:
             return None
         content = (f"{context}\n\n[the bet you are watching]\n{json.dumps(bet, default=str)}\n\n"
-                   f"[why you are looking now] {why}\n\n{WATCH_ASK}")
+                   f"[why you are looking now] {why}")
+        sys_prompt = CHAT_SYSTEM if is_soccer else WATCH_ASK
+        if is_soccer:
+            content += f"\n\n{WATCH_ASK}"
         out: Optional[dict[str, Any]] = None
         if use_openrouter:
-            out = await self._openrouter_json(CHAT_SYSTEM, content, WATCH_SCHEMA, timeout=45.0)
+            out = await self._openrouter_json(sys_prompt, content, WATCH_SCHEMA, timeout=45.0)
         if out is None and self.available:
             try:
                 resp = await asyncio.wait_for(
                     self.client.beta.messages.create(
                         model=self.cfg.claude_model,
-                        max_tokens=4000,
+                        max_tokens=2000,
                         betas=[FALLBACK_BETA],
                         fallbacks="default",
-                        system=[{"type": "text", "text": CHAT_SYSTEM, "cache_control": {"type": "ephemeral"}}],
+                        system=[{"type": "text", "text": sys_prompt, "cache_control": {"type": "ephemeral"}}],
                         output_config={"effort": "medium", "format": {"type": "json_schema", "schema": WATCH_SCHEMA}},
                         messages=[{"role": "user", "content": content}],
                     ),
