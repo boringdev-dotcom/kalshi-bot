@@ -20,8 +20,10 @@ from ..config import Config
 from ..db import DB
 from ..domain import FanDuelOdds, Game, Rung, Team, now_iso
 from ..kalshi.client import NBA_SPREAD_SERIES, KalshiClient, cents, quarter_series
+from ..kalshi.ws import KalshiStream
 from ..model.quarters import implied_margin
 from ..model.totals import implied_total
+from .espn_fastcast import EspnFastcastStream
 from .nba_cdn import NbaCdnClient, game_progress
 from .patterns import ESPN_SUMMARY, build_context, parse_espn
 
@@ -142,10 +144,18 @@ class LiveFeed:
         self._kalshi_hist: dict[str, list[tuple[float, float, tuple[int, int, int]]]] = {}
         self._score_changed_at: dict[str, tuple[tuple[int, int, int], float]] = {}
         self._ticker_ask_hist: dict[str, list[tuple[float, Optional[int], Optional[int], tuple[int, int, int]]]] = {}
+        self._ticker_bid_hist: dict[str, list[tuple[float, Optional[int], Optional[int], tuple[int, int, int]]]] = {}
+        self._ticker_index: dict[str, tuple[Game, Rung]] = {}
+        self._espn_team_abbr: dict[str, dict[str, str]] = {}
+        self._fastcast_play_ids: dict[str, set[str]] = {}
+        self._kalshi_ws = KalshiStream(kalshi, self._on_kalshi_tick)
+        self._fastcast_ws = EspnFastcastStream(self._on_fastcast_play)
         self._slate: Optional[str] = None  # the day the board is showing
         self._odds_markets = "totals,spreads,h2h"
 
     async def aclose(self) -> None:
+        await self._kalshi_ws.stop()
+        await self._fastcast_ws.stop()
         await self._http.aclose()
 
     async def refresh(self) -> list[Game]:
@@ -167,6 +177,7 @@ class LiveFeed:
             await self._guard("kalshi", self._refresh_ladders)
         await self._refresh_quarter_markets(now, any_live)
         await self._refresh_patterns(now)
+        self._sync_streams()
         if self.cfg.has_odds and now >= self._next["fanduel"]:
             # The Odds API bills 1 credit per <=10 bookmakers per market, so 4-book sharp consensus
             # (pinnacle, fanduel, draftkings, betmgm) costs the same 1 credit as FanDuel alone!
@@ -221,6 +232,13 @@ class LiveFeed:
                     sides["away"]["team"].get("location", ""),
                     sides["home"]["team"].get("location", ""),
                 )
+            away_tid = str((sides["away"].get("team") or {}).get("id") or "")
+            home_tid = str((sides["home"].get("team") or {}).get("id") or "")
+            if away_tid or home_tid:
+                self._espn_team_abbr[gid] = {
+                    away_tid: game.away.abbr,
+                    home_tid: game.home.abbr,
+                }
             new_home = int(sides["home"].get("score") or 0)
             new_away = int(sides["away"].get("score") or 0)
             status = ev.get("status") or {}
@@ -268,8 +286,129 @@ class LiveFeed:
             if gid not in seen:
                 del self.games[gid]
         live = sum(1 for g in self.games.values() if g.state == "live")
-        cdn_note = " + NBA CDN" if self._nba_cdn.healthy else ""
-        return f"{len(self.games)} games today, {live} live (ESPN{cdn_note})"
+        extras = []
+        if self._fastcast_ws.healthy:
+            extras.append("Fastcast WS")
+        if self._nba_cdn.healthy:
+            extras.append("NBA CDN")
+        suffix = (" + " + " + ".join(extras)) if extras else ""
+        return f"{len(self.games)} games today, {live} live (ESPN{suffix})"
+
+    # -- Real-time WebSocket streams (ESPN Fastcast + Kalshi V2 ticker) -------
+    def _sync_streams(self) -> None:
+        """Keep ESPN Fastcast and Kalshi WS subscribed to all currently live games & active tickers."""
+        live_games = [g for g in self.games.values() if g.state == "live" and not g.simulated]
+        self._fastcast_ws.sync_games({g.id for g in live_games})
+
+        idx: dict[str, tuple[Game, Rung]] = {}
+        for g in live_games:
+            for r in g.ladder:
+                idx[r.ticker] = (g, r)
+            for r in g.spreads:
+                idx[r.ticker] = (g, r)
+            # Subscribe to current live quarter (and next quarter if <=2m left) for both totals & spreads
+            hot_qs = []
+            if 1 <= g.period <= 4:
+                hot_qs.append(f"q{g.period}")
+                if g.clock_seconds <= 120 and g.period < 4:
+                    hot_qs.append(f"q{g.period + 1}")
+            for seg in hot_qs:
+                for kind in ("total", "spread"):
+                    for r in (g.quarter_markets.get(seg) or {}).get(kind) or []:
+                        idx[r.ticker] = (g, r)
+        self._ticker_index = idx
+        self._kalshi_ws.sync_tickers(set(idx.keys()))
+
+    def _on_fastcast_play(self, espn_id: str, upd: dict[str, Any]) -> None:
+        """Apply a ~150ms ESPN Fastcast WebSocket play/score update monotonically."""
+        gid = f"nba-{espn_id}"
+        game = self.games.get(gid)
+        if game is None or game.state == "final":
+            return
+        new_period = int(upd["period"])
+        new_clock_sec = float(upd["clock_seconds"])
+        new_away = int(upd["away_score"])
+        new_home = int(upd["home_score"])
+        cur_prog = game_progress(game.state, game.period, game.clock_seconds, game.total)
+        fc_prog = game_progress("live", new_period, new_clock_sec, new_away + new_home)
+        if fc_prog >= cur_prog:
+            game.state = "live"
+            game.away.score = new_away
+            game.home.score = new_home
+            game.period = new_period
+            game.clock = str(upd["clock"])
+            game.clock_seconds = new_clock_sec
+            for team in (game.away, game.home):
+                if new_period >= 1 and len(team.quarters) >= new_period - 1:
+                    done = team.quarters[: new_period - 1]
+                    team.quarters = done + [max(team.score - sum(done), 0)]
+            if game.context is None:
+                game.context = {}
+            game.context["score_source"] = "espn_fastcast"
+            self._note_score_state(game)
+
+        play_id = upd.get("play_id") or ""
+        seen = self._fastcast_play_ids.setdefault(gid, set())
+        if play_id and play_id in seen:
+            return
+        if play_id:
+            seen.add(play_id)
+        abbr = self._espn_team_abbr.get(gid, {}).get(upd.get("team_id") or "", "")
+        play_entry = {
+            "period": new_period,
+            "clock": str(upd["clock"]),
+            "team": abbr,
+            "text": str(upd.get("text") or ""),
+            "away": new_away,
+            "home": new_home,
+            "points": int(upd.get("points") or 0),
+        }
+        if not game.plays or (
+            game.plays[-1].get("text") != play_entry["text"]
+            or game.plays[-1].get("clock") != play_entry["clock"]
+        ):
+            game.plays.append(play_entry)
+            if game.context is None:
+                game.context = {}
+            game.context["pbp_source"] = "espn_fastcast"
+
+    def _on_kalshi_tick(
+        self,
+        ticker: str,
+        yes_bid: Optional[int],
+        yes_ask: Optional[int],
+        no_bid: Optional[int],
+        no_ask: Optional[int],
+        volume: Optional[float],
+    ) -> None:
+        """Apply a ~50ms Kalshi V2 WebSocket ticker update in-place."""
+        hit = self._ticker_index.get(ticker)
+        if hit is None:
+            return
+        game, rung = hit
+        if yes_bid is not None:
+            rung.yes_bid = yes_bid
+        if yes_ask is not None:
+            rung.yes_ask = yes_ask
+        if no_bid is not None:
+            rung.no_bid = no_bid
+        if no_ask is not None:
+            rung.no_ask = no_ask
+        if volume is not None and volume > 0:
+            rung.volume = volume
+        if game.state == "live":
+            self._record_quote_velocity(game, [rung])
+            if rung.segment == "game" and rung.kind == "total":
+                self._check_kalshi_jump(game)
+            elif rung.segment == "game" and rung.kind == "spread":
+                self._check_spread_kalshi_jump(game, "game", game.spreads)
+            elif rung.segment.startswith("q") and f"q{game.period}" == rung.segment:
+                seg_rungs = (game.quarter_markets.get(rung.segment) or {}).get(rung.kind) or []
+                if seg_rungs:
+                    if rung.kind == "total":
+                        self._check_quarter_kalshi_jump(game, rung.segment, seg_rungs)
+                    else:
+                        self._check_spread_kalshi_jump(game, rung.segment, seg_rungs)
 
     # -- Official NBA CDN dual-feed race (scores + play-by-play, ~2-4s latency) --
     async def _refresh_nba_cdn(self, now: float) -> None:
@@ -400,7 +539,7 @@ class LiveFeed:
             snap = parse_espn(payload, ABBR_FIX)
             prev_ctx = game.context or {}
             ctx = build_context(game, snap)
-            for k in ("score_source", "pbp_source", "feed_stale_until", "feed_stale_reason", "ml_model", "ml_drivers", "ml_burst_prob", "sharp_line", "sharp_books", "apollo_raw_mean"):
+            for k in ("score_source", "pbp_source", "score_changed_at", "ask_delta_30s", "bid_delta_30s", "feed_stale_until", "feed_stale_reason", "ml_model", "ml_drivers", "ml_burst_prob", "sharp_line", "sharp_books", "apollo_raw_mean"):
                 if k in prev_ctx and k not in ctx:
                     ctx[k] = prev_ctx[k]
             game.context = ctx
@@ -478,7 +617,9 @@ class LiveFeed:
                     self._note_score_state(game)
                     self._check_kalshi_jump(game)
                     self._record_quote_velocity(game, rungs)
-        return f"{matched}/{len(self.games)} games matched to Kalshi total markets"
+        return f"{matched}/{len(self.games)} games matched to Kalshi total markets" + (
+            f" + WS ({self._kalshi_ws.tick_count} ticks)" if self._kalshi_ws.healthy else ""
+        )
 
     def _note_score_state(self, game: Game) -> None:
         """Track when (period, away, home) last changed and immediately clear stale flags on update."""
@@ -514,6 +655,7 @@ class LiveFeed:
         if game.context is None:
             game.context = {}
         deltas: dict[str, int] = dict(game.context.get("ask_delta_30s") or {})
+        bid_deltas: dict[str, int] = dict(game.context.get("bid_delta_30s") or {})
         big_drop: Optional[tuple[str, int]] = None
         for r in rungs:
             hist = self._ticker_ask_hist.get(r.ticker) or []
@@ -533,7 +675,19 @@ class LiveFeed:
                         big_drop = (r.position_label("under"), dn)
             hist.append((now_wall, r.yes_ask, r.no_ask, sig))
             self._ticker_ask_hist[r.ticker] = hist
+
+            bhist = self._ticker_bid_hist.get(r.ticker) or []
+            bhist = [h for h in bhist if h[3] == sig and now_wall - h[0] <= 25.0]
+            if bhist:
+                b_first_y, b_first_n = bhist[0][1], bhist[0][2]
+                if r.yes_bid is not None and b_first_y is not None:
+                    bid_deltas[f"{r.ticker}:over"] = r.yes_bid - b_first_y
+                if r.no_bid is not None and b_first_n is not None:
+                    bid_deltas[f"{r.ticker}:under"] = r.no_bid - b_first_n
+            bhist.append((now_wall, r.yes_bid, r.no_bid, sig))
+            self._ticker_bid_hist[r.ticker] = bhist
         game.context["ask_delta_30s"] = deltas
+        game.context["bid_delta_30s"] = bid_deltas
         if big_drop is not None:
             lbl, drop = big_drop
             self._mark_feed_stale(
@@ -612,7 +766,7 @@ class LiveFeed:
             stagger = (q * 2 + (1 if kind == "spread" else 0)) * 9.0
             self._next_quarter[(q, kind)] = now + (
                 8.0 if (is_hot and any_live)
-                else 45.0 if (is_warm_qspread and any_live)
+                else 12.0 if (is_warm_qspread and any_live)
                 else (180.0 + stagger) if any_live
                 else (300.0 + stagger)
             )

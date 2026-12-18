@@ -1976,7 +1976,14 @@ class Engine:
                 where = f"Q{game.period}" if game.period <= 4 else "overtime"
                 signature = f"{where}, risk {game.risk.level}"
                 ml_gated = bool(row.get("strategy_id") == "autonomous_brain" and ml_read is not None)
-                urgent = bool(ml_read.get("recommend_sell")) if ml_gated else bool(
+                # Stale-feed / upward-rebound guard: never wake Watch right after a play that
+                # moved Kalshi's bid UP before ESPN caught up (prevents selling rebounding winners).
+                ctx_g = game.context or {}
+                feed_stale = float(ctx_g.get("feed_stale_until") or 0.0) > time.time()
+                bid_jump_up = int((ctx_g.get("bid_delta_30s") or {}).get(f"{row['ticker']}:{row['side']}", 0)) >= 5
+                if ml_gated and (feed_stale or bid_jump_up):
+                    continue
+                urgent = bool(ml_read.get("wake_claude")) if ml_gated else bool(
                     (ml_read and (ml_read.get("recommend_sell") or ml_read.get("zone") == "DANGER")) or signal is not None
                 )
                 skip_routine = bool(ml_gated)
@@ -2108,6 +2115,7 @@ class Engine:
                     if fresh_ml is not None and st is not None:
                         st.ml_read = fresh_ml
 
+        pre_ask_bid = rung.bid(row["side"])
         verdict = await self.brain.review_watched(game.id, self._watched_bet(row, game, rung), why)
         row = self.db.one("SELECT * FROM positions WHERE id=? AND status='open'", [bet_id])
         game = self.by_id.get(row["game_id"]) if row else None
@@ -2128,6 +2136,21 @@ class Engine:
                 elif is_autonomous:
                     verdict = {**verdict, "action": "hold", "concern": "high",
                                "reason": f"{verdict['reason']} (No live bid on Kalshi book right now; holding.)"}
+            # Abort stale-feed sell if good news just happened on court while the Brain was thinking
+            if verdict["action"] == "sell" and is_autonomous and not game.simulated:
+                ctx_g = game.context or {}
+                feed_stale = float(ctx_g.get("feed_stale_until") or 0.0) > time.time()
+                bid_rebounded = (
+                    (bid is not None and pre_ask_bid is not None and bid - pre_ask_bid >= 5)
+                    or int((ctx_g.get("bid_delta_30s") or {}).get(f"{row['ticker']}:{row['side']}", 0)) >= 5
+                )
+                if feed_stale or bid_rebounded:
+                    verdict = {
+                        **verdict,
+                        "action": "hold",
+                        "concern": "high",
+                        "reason": f"{verdict['reason']} (Aborted sell: Kalshi bid jumped or score feed is catching up.)",
+                    }
 
             if not is_autonomous:
                 p_now = position_p_win(row["side"], rung)

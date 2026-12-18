@@ -431,23 +431,40 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
     assert res_wobble["zone"] != "DANGER"
     assert res_wobble["wake_claude"] is False
 
-    # Depressed bid (35c on a 48% coin flip -> negative sell EV): Apollo must NOT flag DANGER or wake Watch!
-    res_bad_bid = pred_model.score_watch(
+    # Dying bet where Kalshi's bid (42c) already dropped slightly ahead of ESPN (p_now=0.48):
+    # Apollo MUST still flag DANGER and wake Watch so we catch losers at 40-55c instead of 13c or 0c!
+    res_lagging_loser = pred_model.score_watch(
         pred=pred,
         p_now=0.48,
         p_entry=0.88,
         p_prev=0.65,
         p_3step=0.80,
         p_min=0.48,
-        bid_cents=35,
+        bid_cents=42,
         segment="q2",
         kind="total",
         side="under",
     )
-    assert res_bad_bid is not None
-    assert res_bad_bid["recommend_sell"] is False
-    assert res_bad_bid["zone"] != "DANGER"
-    assert res_bad_bid["wake_claude"] is False
+    assert res_lagging_loser is not None
+    assert res_lagging_loser["zone"] == "DANGER"
+    assert res_lagging_loser["wake_claude"] is True
+
+    # Already-dead 10c bid with negative sell EV: do NOT panic-sell for pennies.
+    res_dead_bid = pred_model.score_watch(
+        pred=pred,
+        p_now=0.48,
+        p_entry=0.88,
+        p_prev=0.65,
+        p_3step=0.80,
+        p_min=0.48,
+        bid_cents=10,
+        segment="q2",
+        kind="total",
+        side="under",
+    )
+    assert res_dead_bid is not None
+    assert res_dead_bid["recommend_sell"] is False
+    assert res_dead_bid["wake_claude"] is False
 
     # Real Apollo recommend_sell (win chance ~48% vs generous 58c bid) MUST flag DANGER and wake Watch!
     res_danger = pred_model.score_watch(
@@ -466,3 +483,49 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
     assert res_danger["recommend_sell"] is True
     assert res_danger["zone"] == "DANGER"
     assert res_danger["wake_claude"] is True
+
+
+def test_kalshi_ws_and_fastcast_decoders():
+    import base64
+    import json
+    import zlib
+    from courtside.kalshi.ws import parse_ticker_message
+    from courtside.feeds.espn_fastcast import decode_fastcast_ops, extract_play_updates
+
+    # Kalshi V2 ticker parsing
+    parsed = parse_ticker_message({
+        "type": "ticker",
+        "msg": {
+            "market_ticker": "KXNBA2QSPREAD-26DEC17DALPHI-PHI6",
+            "yes_bid_dollars": "0.1700",
+            "yes_ask_dollars": "0.1800",
+            "volume_fp": "1234.5",
+        },
+    })
+    assert parsed == ("KXNBA2QSPREAD-26DEC17DALPHI-PHI6", 17, 18, 82, 83, 1234.5)
+
+    # ESPN Fastcast compressed (~c=1) JSON-Patch decoding
+    raw_ops = [{
+        "op": "add",
+        "path": "/entities/plays/401910131383",
+        "value": {
+            "id": "401910131383",
+            "text": "Cooper Flagg makes 1-foot dunk",
+            "period": {"number": 3},
+            "clock": {"value": 495, "displayValue": "8:15"},
+            "team": {"$key": "6"},
+            "scoreValue": 2,
+            "scoringPlay": True,
+            "sequenceNumber": "383",
+            "homeScore": 66,
+            "awayScore": 69,
+        },
+    }]
+    b64 = base64.b64encode(zlib.compress(json.dumps(raw_ops).encode())).decode()
+    frame = {"op": "P", "tc": "gp-basketball-nba-401910131", "pl": json.dumps({"ts": 123, "~c": 1, "pl": b64})}
+    ops = decode_fastcast_ops(frame)
+    upds = extract_play_updates(ops)
+    assert len(upds) == 1
+    assert upds[0]["away_score"] == 69 and upds[0]["home_score"] == 66
+    assert upds[0]["period"] == 3 and upds[0]["clock"] == "8:15" and upds[0]["points"] == 2
+

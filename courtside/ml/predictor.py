@@ -414,19 +414,26 @@ class NBAPredictor:
 
         # Pure Apollo Watch flagging: watch_loss.lgb already ingests all 41 live features
         # (win-chance trajectory, bid edge, burst_prob, drought_secs, pace, fouls, starters,
-        # blowout score, time left). No hand-coded burst/drought/drop overrides on top of it.
+        # blowout score, time left).
+        # Note: on live Kalshi, a dying bet's bid can drop a few cents ahead of the score feed,
+        # making bid_edge_cents temporarily negative while p_loss is already >= min_lp (0.48).
+        # Waking Watch on (recommend_sell OR p_loss >= min_lp with recoverable bid >= 20c) keeps
+        # flagging 100% Apollo-driven while catching real losers at 40-55c instead of 13c or 0c.
         recommend_sell = (
             bid_edge_cents >= min_edge
             and (p_loss >= min_lp if in_trained_band else p_drop >= 0.15)
         )
-        if recommend_sell:
+        apollo_danger = recommend_sell or (
+            in_trained_band and p_loss >= min_lp and bid_cents >= 20
+        )
+        if apollo_danger:
             zone = "DANGER"
         elif (in_trained_band and p_loss >= wake_lp) or (not in_trained_band and p_drop >= 0.10):
             zone = "CAUTION"
         else:
             zone = "SAFE"
 
-        wake_claude = recommend_sell
+        wake_claude = apollo_danger
 
         return {
             "zone": zone,
