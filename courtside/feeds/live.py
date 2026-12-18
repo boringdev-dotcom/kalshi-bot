@@ -661,23 +661,35 @@ class LiveFeed:
             hist = self._ticker_ask_hist.get(r.ticker) or []
             # Reset window when score actually updates so post-score moves aren't treated as lag.
             hist = [h for h in hist if h[3] == sig and now_wall - h[0] <= 35.0]
+            # Rapid 10s sub-window separates real live-court scoring spikes from normal 30s clock bleed.
+            fast_hist = [h for h in hist if now_wall - h[0] <= 10.0]
+            liquid_tight = (
+                r.volume >= 200
+                and r.yes_bid is not None
+                and r.yes_ask is not None
+                and (r.yes_ask - r.yes_bid) <= 6
+            )
             if hist:
                 first_y, first_n = hist[0][1], hist[0][2]
                 if r.yes_ask is not None and first_y is not None:
-                    dy = r.yes_ask - first_y
-                    deltas[f"{r.ticker}:over"] = dy
-                    if dy <= -6 and r.volume >= 50 and (big_drop is None or dy < big_drop[1]):
-                        big_drop = (r.position_label("over"), dy)
+                    deltas[f"{r.ticker}:over"] = r.yes_ask - first_y
                 if r.no_ask is not None and first_n is not None:
-                    dn = r.no_ask - first_n
-                    deltas[f"{r.ticker}:under"] = dn
-                    if dn <= -6 and r.volume >= 50 and (big_drop is None or dn < big_drop[1]):
+                    deltas[f"{r.ticker}:under"] = r.no_ask - first_n
+            if fast_hist and liquid_tight:
+                fy, fn = fast_hist[0][1], fast_hist[0][2]
+                if r.yes_ask is not None and fy is not None:
+                    dy = r.yes_ask - fy
+                    if dy <= -7 and (big_drop is None or dy < big_drop[1]):
+                        big_drop = (r.position_label("over"), dy)
+                if r.no_ask is not None and fn is not None:
+                    dn = r.no_ask - fn
+                    if dn <= -7 and (big_drop is None or dn < big_drop[1]):
                         big_drop = (r.position_label("under"), dn)
             hist.append((now_wall, r.yes_ask, r.no_ask, sig))
             self._ticker_ask_hist[r.ticker] = hist
 
             bhist = self._ticker_bid_hist.get(r.ticker) or []
-            bhist = [h for h in bhist if h[3] == sig and now_wall - h[0] <= 25.0]
+            bhist = [h for h in bhist if h[3] == sig and now_wall - h[0] <= 10.0]
             if bhist:
                 b_first_y, b_first_n = bhist[0][1], bhist[0][2]
                 if r.yes_bid is not None and b_first_y is not None:
@@ -691,8 +703,8 @@ class LiveFeed:
         if big_drop is not None:
             lbl, drop = big_drop
             self._mark_feed_stale(
-                game, now_wall, 12.0,
-                f"Kalshi {lbl} ask dropped {drop}c while ESPN score has not updated",
+                game, now_wall, 8.0,
+                f"Kalshi {lbl} ask dropped {drop}c in <=10s while score is catching up",
             )
 
     def _check_kalshi_jump(self, game: Game) -> None:
@@ -707,12 +719,12 @@ class LiveFeed:
         if hist and hist[-1][2] != sig and game.context:
             game.context.pop("feed_stale_until", None)
             game.context.pop("feed_stale_reason", None)
-        # Keep the last 20 seconds of Kalshi ticks (covers typical 15-45s ESPN vs live-TV lag)
-        hist = [h for h in hist if now_wall - h[0] <= 20.0]
+        # Keep the last 12 seconds of Kalshi ticks (Fastcast WS delivers scores in ~1-3s)
+        hist = [h for h in hist if now_wall - h[0] <= 12.0]
         for prev_t, prev_imp, prev_sig in hist:
             if prev_sig == sig and abs(imp - prev_imp) >= 2.0:
                 self._mark_feed_stale(
-                    game, now_wall, 15.0,
+                    game, now_wall, 8.0,
                     f"Kalshi total moved {imp - prev_imp:+.1f} pts while score is catching up",
                 )
                 break
@@ -813,11 +825,11 @@ class LiveFeed:
         if hist and hist[-1][2] != sig and game.context:
             game.context.pop("feed_stale_until", None)
             game.context.pop("feed_stale_reason", None)
-        hist = [h for h in hist if now_wall - h[0] <= 20.0]
+        hist = [h for h in hist if now_wall - h[0] <= 12.0]
         for prev_t, prev_imp, prev_sig in hist:
-            if prev_sig == sig and abs(imp - prev_imp) >= 2.0:
+            if prev_sig == sig and abs(imp - prev_imp) >= 2.5:
                 self._mark_feed_stale(
-                    game, now_wall, 15.0,
+                    game, now_wall, 8.0,
                     f"{segment.upper()} Kalshi spread moved {imp - prev_imp:+.1f} pts while score is catching up",
                 )
                 break
@@ -825,7 +837,7 @@ class LiveFeed:
         self._kalshi_hist[key] = hist
 
     def _check_quarter_kalshi_jump(self, game: Game, segment: str, rungs: list[Rung]) -> None:
-        """Detect sudden active-quarter Kalshi total jumps (>=2 pts in <=20s) while score hasn't updated."""
+        """Detect sudden active-quarter Kalshi total jumps (>=2.5 pts in <=12s) while score hasn't updated."""
         imp = implied_total(rungs)
         if imp is None:
             return
@@ -836,11 +848,11 @@ class LiveFeed:
         if hist and hist[-1][2] != sig and game.context:
             game.context.pop("feed_stale_until", None)
             game.context.pop("feed_stale_reason", None)
-        hist = [h for h in hist if now_wall - h[0] <= 20.0]
+        hist = [h for h in hist if now_wall - h[0] <= 12.0]
         for prev_t, prev_imp, prev_sig in hist:
-            if prev_sig == sig and abs(imp - prev_imp) >= 2.0:
+            if prev_sig == sig and abs(imp - prev_imp) >= 2.5:
                 self._mark_feed_stale(
-                    game, now_wall, 15.0,
+                    game, now_wall, 8.0,
                     f"{segment.upper()} Kalshi line moved {imp - prev_imp:+.1f} pts while score is catching up",
                 )
                 break
