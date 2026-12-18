@@ -81,17 +81,35 @@ def test_brain_live_board_exposes_80_to_95c_overs_and_unders_with_safe_zone():
     g = _game_with_board()
     engine.games, engine.by_id = [g], {g.id: g}
 
-    board = brain._live_board_markets(g)
-    keys = {(m["ticker"], m["side"]) for m in board}
-    assert ("KXNBA2QTOTAL-BOSNYK-52", "over") in keys
-    assert ("KXNBATOTAL-BOSNYK-235", "under") in keys
-    # 76c line is outside the 80-95c owner band and excluded from the board
-    assert ("KXNBATOTAL-BOSNYK-225", "under") not in keys
-    q2_over = next(m for m in board if m["ticker"] == "KXNBA2QTOTAL-BOSNYK-52" and m["side"] == "over")
+    # In Q2 (period <= 2), active Quarter markets are shown while Full-Game markets stay held back until Q3+!
+    board_q2 = brain._live_board_markets(g)
+    keys_q2 = {(m["ticker"], m["side"]) for m in board_q2}
+    assert ("KXNBA2QTOTAL-BOSNYK-52", "over") in keys_q2
+    assert ("KXNBATOTAL-BOSNYK-235", "under") not in keys_q2
+    q2_over = next(m for m in board_q2 if m["ticker"] == "KXNBA2QTOTAL-BOSNYK-52" and m["side"] == "over")
     assert q2_over["apollo_p_win"] == 0.89
     assert q2_over["ask_cents"] == 84
     assert q2_over["zone"] == "SAFE"
     assert q2_over["net_ev_cents"] > 3.5  # 89 - 84 - ~0.94 fee = +4.06c net EV!
+
+    # In Q3+, Full-Game 80-95c markets unlock (while 76c lines remain outside the 80-95c owner band).
+    g.period = 3
+    board_q3 = brain._live_board_markets(g)
+    keys_q3 = {(m["ticker"], m["side"]) for m in board_q3}
+    assert ("KXNBATOTAL-BOSNYK-235", "under") in keys_q3
+    assert ("KXNBATOTAL-BOSNYK-225", "under") not in keys_q3
+
+    # Final-75s Over dribble-out guard: Q4 Over with 33s left MUST be stamped DANGER!
+    g.period = 4
+    g.clock = "0:33"
+    g.clock_seconds = 33.0
+    q4_over_rung = Rung(
+        ticker="KXNBA4QTOTAL-BOSNYK-56", strike=56.5, segment="q4", kind="total",
+        no_ask=15, no_bid=13, yes_ask=87, yes_bid=85, p_under=0.10, volume=400.0,
+    )
+    zone, sigs = brain._assess_zone(g, q4_over_rung, "over", 0.90)
+    assert zone == "DANGER"
+    assert any("dribble-out" in s for s in sigs)
 
 
 def test_autonomous_brain_trades_80_to_95c_over_and_allows_stacking_on_same_game():
@@ -528,4 +546,57 @@ def test_kalshi_ws_and_fastcast_decoders():
     assert len(upds) == 1
     assert upds[0]["away_score"] == 69 and upds[0]["home_score"] == 66
     assert upds[0]["period"] == 3 and upds[0]["clock"] == "8:15" and upds[0]["points"] == 2
+
+
+def test_same_game_watch_exit_blocks_immediate_reentry_on_next_strike():
+    engine = make_engine()
+    asyncio.run(engine.update_settings({
+        "agent_enabled": True,
+        "claude_review": True,
+        "max_stake_per_trade": 20.0,
+        "max_open_positions": 4,
+        "max_total_exposure": 100.0,
+    }))
+    g = _game_with_board()
+    g.period = 3
+    g.spreads = [
+        Rung(ticker="KXNBASPREAD-BOSNYK-BOS6", strike=6.5, segment="game", kind="spread", team="BOS", other_team="NYK",
+             yes_ask=81, yes_bid=79, no_ask=21, no_bid=19, p_under=0.14, volume=500.0),
+        Rung(ticker="KXNBASPREAD-BOSNYK-NYK7", strike=7.5, segment="game", kind="spread", team="NYK", other_team="BOS",
+             no_ask=86, no_bid=84, yes_ask=16, yes_bid=14, p_under=0.90, volume=500.0),
+    ]
+    engine.games, engine.by_id = [g], {g.id: g}
+
+    # Open BOS6 and close it via Watch risk_exit -> sets 5-min same-game spread cooldown
+    pos = asyncio.run(
+        engine.open_position(
+            g, g.spreads[0], "over", 10, 81,
+            opened_by="agent", strategy_id="autonomous_brain", watch=True,
+        )
+    )
+    asyncio.run(engine.close_position(pos["id"], reason="risk_exit"))
+    assert (g.id, "spread") in engine._game_exit_cooldown
+
+    # 9 seconds later, Brain tries to immediately re-enter NYK7 NO (another spread on same game) -> blocked!
+    class ReentryBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            return {
+                "action": "buy",
+                "ticker": "KXNBASPREAD-BOSNYK-NYK7",
+                "side": "under",
+                "stake_dollars": 10.0,
+                "confidence": 0.90,
+                "reasoning": "Re-entering wider spread immediately.",
+                "_markets": {"KXNBASPREAD-BOSNYK-NYK7:under": {"ask_cents": 86, "apollo_p_win": 0.90, "net_ev_cents": 3.0}},
+                "_memory_ids": [],
+                "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = ReentryBrain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert len(engine.open_rows()) == 0
+
 

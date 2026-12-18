@@ -126,6 +126,7 @@ class Engine:
         self._vetoed: dict[str, float] = {}
         self._brain_scan_state: dict[str, tuple[float, int, int]] = {}  # game_id -> (mono, period, total)
         self._ticker_cooldown: dict[str, float] = {}  # ticker -> monotonic deadline after early Watch exit
+        self._game_exit_cooldown: dict[tuple[str, str], tuple[float, str]] = {}  # (game_id, kind) -> (deadline, label)
         self._hold_noted: dict[int, str] = {}
         self._value_noted: dict[int, str] = {}  # position id -> the exit warning last held through
         self._watch_seen: dict[int, float] = {}  # watched bet id -> when its trouble started (fixed rule)
@@ -621,6 +622,7 @@ class Engine:
             self._cooldown.clear()
             self._bucket_cooldown.clear()
             self._ticker_cooldown.clear()
+            self._game_exit_cooldown.clear()
             self._confirm_entry.clear()
             self._last_skip.clear()
             self.feed = self._make_feed()
@@ -636,6 +638,7 @@ class Engine:
             self._cooldown.clear()
             self._bucket_cooldown.clear()
             self._ticker_cooldown.clear()
+            self._game_exit_cooldown.clear()
             self._confirm_entry.clear()
             self._last_skip.clear()
             self._void_orphans()
@@ -948,7 +951,9 @@ class Engine:
         self._watch_seen.pop(row["id"], None)
         self.watcher.forget(row["id"])
         if row.get("strategy_id") == "autonomous_brain" and reason in ("risk_exit", "stop_loss", "take_profit"):
-            self._ticker_cooldown[row["ticker"]] = time.monotonic() + TICKER_EXIT_COOLDOWN_S
+            deadline = time.monotonic() + TICKER_EXIT_COOLDOWN_S
+            self._ticker_cooldown[row["ticker"]] = deadline
+            self._game_exit_cooldown[(row["game_id"], row["kind"])] = (deadline, self._label(row))
 
         ret = pnl / row["cost"] if row["cost"] else 0.0
         if row["opened_by"] == "agent" and reason != "sold_on_kalshi":  # your sale on Kalshi is not the agent's lesson
@@ -1535,6 +1540,19 @@ class Engine:
             rung = game.rung(ticker)
             if rung is None or game.settle_value(rung.segment, rung.kind, rung.team) is not None:
                 return
+            # Safety rail: after Watch exits a collapsing spread/total on this game, cool down the same
+            # market kind on this game for 5 minutes so we don't immediately re-enter the next strike.
+            gx = self._game_exit_cooldown.get((game.id, rung.kind))
+            if gx is not None and time.monotonic() < gx[0]:
+                self._skip(
+                    game,
+                    Skip(
+                        "watch_exit_cooldown",
+                        f"Pass on {game.label}: cooling down after Watch exit ({gx[1]})",
+                        f"Watch just exited {gx[1]} on {game.label}; waiting out the 5-minute cooldown before entering another {rung.kind} on this game.",
+                    ),
+                )
+                return
             # Safety rail: never duplicate the exact same open ticker on this game
             if any(r["game_id"] == game.id and r["ticker"] == ticker for r in self.open_rows()):
                 return
@@ -1881,8 +1899,6 @@ class Engine:
         self.db.update("positions", row["id"], {"watch": bool(on)})
         self._watch_seen.pop(row["id"], None)
         self.watcher.forget(row["id"])
-        if row.get("strategy_id") == "autonomous_brain" and reason in ("risk_exit", "stop_loss", "take_profit"):
-            self._ticker_cooldown[row["ticker"]] = time.monotonic() + TICKER_EXIT_COOLDOWN_S  # a fresh first look if it is switched back on
         game = self.by_id.get(row["game_id"])
         self.decide(
             "note", f"{'Watching' if on else 'Stopped watching'} your {row['game_label']} {self._label(row)}",

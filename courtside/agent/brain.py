@@ -184,12 +184,12 @@ Inside the 80-95c band, you have full control over whether to pass or buy, which
 
 How to make consistently profitable 80-95c decisions:
 1. **Safe Zone vs Danger Zone (Apollo v3 trained on 6,950 NBA games):** Every candidate market shows `apollo_p_win`, `ask_cents` (80-95c), `bid_cents`, `spread_cents`, Kalshi's small `fee_cents`, `net_ev_cents` (`apollo_p_win * 100 - ask - fee`), `ask_delta_30s`, and Apollo's `zone` (`"SAFE"`, `"CAUTION"`, `"DANGER"`) + `zone_signals` (pace acceleration, 3-min burst danger, drought duration, bonus fouls, OT risk, blowout/garbage time).
-2. **Game-phase cadence (Quarters early, Full-Game late):** During **Q1, Q2, and early Q3**, strongly prefer **active Quarter markets (`q1`/`q2`/`q3`)** — they settle in 5-10 minutes instead of locking up exposure slots for two hours while 30+ minutes remain for momentum swings. Transition to **Full-Game Totals & Spreads mainly in late Q3 and Q4** once the game script is established (only enter a Full-Game line in Q1-Q2 if a blowout or edge is truly overwhelming). Also let each quarter establish its real pace first (avoid firing blindly in the opening ~2 minutes).
+2. **Game-phase cadence (Quarters in Q1-Q2, Full-Game unlocked in Q3-Q4):** During **Q1 and Q2**, trade **active Quarter markets (`q1`/`q2`) ONLY** — NBA Q1/Q2 leads blow constantly, so Full-Game Totals & Spreads are held back until **Q3-Q4** once the real game script is established (and even in Q3, avoid stacking multiple Full-Game spreads early before Q4). Let each quarter establish its pace first (avoid firing blindly in the opening ~2 minutes).
 3. **Enter ONLY in the SAFE ZONE with real positive EV:**
    - **Unders (80-95c):** Require slow/controlled pace, low 3-min burst danger, comfortable cushion, and NO hidden traps (no early foul bonus, no hot shooting run, no close-game OT danger on full-game totals).
-   - **Overs (80-95c):** Require fast/sustained pace, active scoring, early bonus / foul-game tailwinds, and NO stalling traps (no prolonged scoring drought, no blowout benches slowing the clock).
+   - **Overs (80-95c):** Require fast/sustained pace, active scoring, early bonus / foul-game tailwinds, and NO stalling traps (no prolonged scoring drought, no blowout benches slowing the clock). **NEVER buy an 80-95c Over in the final ~75 seconds of a quarter or Q4** — when a team leads by 6+, they simply dribble out the clock and Watch has zero time to exit!
    - **Extra discipline at 90-95c:** Paying 91-95c risks 10x-19x your profit, so ONLY enter 90-95c when `zone == "SAFE"`, `net_ev_cents > 0` (`apollo_p_win` genuinely 93-97%+), and the floor shows zero danger flags.
-4. **Smart stacking on high-conviction games:** Stacking IS encouraged when a game is unmistakably in the SAFE ZONE — especially across **distinct angles or quarters** (e.g. a Quarter Total + a Full-Game Total or Spread). If stacking multiple rungs of the **same spread or total direction**, scale proportionally to conviction but prefer **2-3 rungs max** rather than 5 consecutive rungs on one outcome (so a single 40-second run cannot force 5 simultaneous Watch exits into thin bids). Never duplicate the exact same ticker.
+4. **Smart stacking on high-conviction games (and respect Watch exits):** Stacking IS encouraged when a game is unmistakably in the SAFE ZONE — especially across **distinct angles or quarters** (e.g. a Quarter Total + a Full-Game Total or Spread). If stacking multiple rungs of the **same spread or total direction**, scale proportionally to conviction but prefer **2-3 rungs max** rather than 4-5 consecutive rungs on one outcome. Never duplicate the exact same ticker, and if `recent_watch_exits_on_this_game` shows Watch just bailed out of a collapsing side, do **NOT** immediately re-enter the same direction on a wider strike!
 5. **Beware ESPN vs Live-TV Feed Lag:** Kalshi updates in <1s while ESPN can lag 15-45s. If `feed_stale` is true, if `ask_delta_30s <= -3c` on an unchanged score, or if `kalshi_implied_total` / `kalshi_implied_margin` already diverged sharply against your side, that is an **unreported basket**, NOT free edge — **PASS** until ESPN catches up!
 6. Passing is always valid when nothing is cleanly in the SAFE ZONE with positive post-fee EV. Size stakes conservatively within `max_stake_per_trade` (smaller on 90-95c or stacked exposure).
 
@@ -514,6 +514,9 @@ class Brain:
                 if blowout >= 0.5:
                     signals.append("blowout/garbage-time tailwind")
             else:  # Over
+                if game.clock_seconds < 75.0 and (rung.segment != "game" or game.period >= 4):
+                    danger += 1
+                    signals.append(f"final {int(game.clock_seconds)}s — dribble-out & no Watch exit window")
                 if drought_s >= 120.0:
                     danger += 1
                     signals.append(f"scoring drought ({int(drought_s)}s)")
@@ -555,10 +558,11 @@ class Brain:
         q_seg = f"q{game.period}" if 1 <= game.period <= 4 else ""
         q_proj_tot = float(game.ml_pred.q_total_mean) if (game.ml_pred and game.ml_pred.q_period == game.period) else None
 
-        groups: list[tuple[list[Any], Optional[float]]] = [
-            (game.ladder, proj_tot),
-            (game.spreads, None),
-        ]
+        groups: list[tuple[list[Any], Optional[float]]] = []
+        # Q1-Q2 focus on active Quarter markets; unlock Full-Game totals & spreads in Q3+ once script holds.
+        if game.period >= 3:
+            groups.append((game.ladder, proj_tot))
+            groups.append((game.spreads, None))
         if q_seg and game.quarter_status(game.period) == "live":
             qm = game.quarter_markets.get(q_seg) or {}
             groups.append((qm.get("total") or [], q_proj_tot))
@@ -632,6 +636,12 @@ class Brain:
             k=5,
             touch=False,
         )
+        now_m = time.monotonic()
+        recent_watch_exits = [
+            {"kind": kind, "label": lbl, "cooldown_secs_left": round(deadline - now_m)}
+            for (gid, kind), (deadline, lbl) in (getattr(self.engine, "_game_exit_cooldown", {}) or {}).items()
+            if gid == game.id and deadline > now_m
+        ]
         payload: dict[str, Any] = {
             "account": {
                 "mode": s["trading_mode"],
@@ -650,6 +660,7 @@ class Brain:
             "game": {
                 "label": game.label,
                 "clock": f"Q{game.period} {game.clock}" if 1 <= game.period <= 4 else f"OT {game.clock}",
+                "secs_left_in_period": round(float(game.clock_seconds), 1),
                 "period": game.period,
                 "score": f"{game.away.abbr} {game.away.score} - {game.home.score} {game.home.abbr}",
                 "total": game.total,
@@ -680,6 +691,7 @@ class Brain:
                 "feed_stale_reason": ctx.get("feed_stale_reason") if float(ctx.get("feed_stale_until") or 0.0) > time.time() else None,
             },
             "open_positions_on_this_game": open_here,
+            "recent_watch_exits_on_this_game": recent_watch_exits,
             "markets_ranked_by_net_ev": markets,
             "recalled_memories": [
                 {"kind": m["kind"], "text": m["text"], "from_owner": m["source"] == "user"}
