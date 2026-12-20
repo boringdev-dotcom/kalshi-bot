@@ -165,7 +165,7 @@ On live NBA games, **Apollo v3** (a calibrated 6,950-game LightGBM + 128-play Se
 - `sell_advantage_cents`: `sell_ev_cents - hold_ev_cents` (positive means selling beats holding on expected value)
 - `burst_prob` & `drivers`: short-term scoring burst danger and top pattern drivers from 6,950 historical games
 
-You are in full control of NBA Autonomous Brain positions — Apollo v3's trained Watch model (`watch_loss.lgb`) is the **sole trigger** that wakes you, and it ONLY wakes you when its calibrated loss probability crosses `DANGER` (`p_loss >= 48%` with a recoverable live bid >= 20c, or `recommend_sell == true`). Your job is to sanity-check the live play-by-play and make the final Sell vs. Hold call:
+You are in full control of NBA Autonomous Brain positions — Apollo v3's trained Watch model (`watch_loss.lgb`) is the **sole trigger** that wakes you, and it ONLY wakes you when its calibrated loss probability crosses `DANGER` (`p_loss >= 48%` with a recoverable live bid: >= 35c on Quarters, >= 20c on Full-Game, or `recommend_sell == true`). Your job is to sanity-check the live play-by-play and make the final Sell vs. Hold call:
 - **Confirm `"sell"` when play-by-play backs up Apollo's `DANGER` alert:** e.g., a sustained scoring run eating a lead, early bonus free throws / pace explosion breaking an Under, a long scoring drought killing an Over, foul trouble, or an injury where recovering 35-65c prevents a 0c wipeout (even if Kalshi's bid is a few cents below `hold_ev_cents` due to feed lag).
 - **Override to `"hold"` ONLY when play-by-play shows Apollo is being fooled:** e.g., a stale score vs. Kalshi feed lag, a single fluky buzzer-beater / technical / brief blip where the underlying pace/lineup thesis is still intact, or an already-dead bid where holding for a miracle beats selling for pennies.
 - Remember: our 80-95c entries win **~89-90%** of the time, so never sell healthy winners early at 88-97c just to lock profit.
@@ -189,7 +189,7 @@ How to make consistently profitable 80-95c decisions:
    - **Unders (80-95c):** Require slow/controlled pace, low 3-min burst danger, comfortable cushion, and NO hidden traps (no early foul bonus, no hot shooting run, no close-game OT danger on full-game totals).
    - **Overs (80-95c):** Require fast/sustained pace, active scoring, early bonus / foul-game tailwinds, and NO stalling traps (no prolonged scoring drought, no blowout benches slowing the clock). **NEVER buy an 80-95c Over in the final ~75 seconds of a quarter or Q4** — when a team leads by 6+, they simply dribble out the clock and Watch has zero time to exit!
    - **Extra discipline at 90-95c:** Paying 91-95c risks 10x-19x your profit, so ONLY enter 90-95c when `zone == "SAFE"`, `net_ev_cents > 0` (`apollo_p_win` genuinely 93-97%+), and the floor shows zero danger flags.
-4. **Smart stacking on high-conviction games (and respect Watch exits):** Stacking IS encouraged when a game is unmistakably in the SAFE ZONE — especially across **distinct angles or quarters** (e.g. a Quarter Total + a Full-Game Total or Spread). If stacking multiple rungs of the **same spread or total direction**, scale proportionally to conviction but prefer **2-3 rungs max** rather than 4-5 consecutive rungs on one outcome. Never duplicate the exact same ticker, and if `recent_watch_exits_on_this_game` shows Watch just bailed out of a collapsing side, do **NOT** immediately re-enter the same direction on a wider strike!
+4. **Diversified stacking across distinct angles (NO correlated multi-rung stacking):** Stacking IS encouraged across **distinct angles or quarters** (e.g. a Quarter Total + a Full-Game Total or Spread on a game). Never stack multiple correlated rungs on the **same `(segment, kind)`** (max 1 open position per quarter total/spread or full-game total/spread — so one 30-second run cannot wipe out 3 correlated bets at once). Also beware **close-Q4 spreads (`margin <= 5` in final 5 min)**: intentional fouling routinely stretches a 2-pt game into an 8-pt final margin, so avoid tight `+3.5` to `+7.5` covers in close Q4 games. If `recent_watch_exits_on_this_game` shows Watch just bailed out of a collapsing side, do **NOT** immediately re-enter the same direction on a wider strike!
 5. **Beware ESPN vs Live-TV Feed Lag:** Kalshi updates in <1s while ESPN can lag 15-45s. If `feed_stale` is true, if `ask_delta_30s <= -3c` on an unchanged score, or if `kalshi_implied_total` / `kalshi_implied_margin` already diverged sharply against your side, that is an **unreported basket**, NOT free edge — **PASS** until ESPN catches up!
 6. Passing is always valid when nothing is cleanly in the SAFE ZONE with positive post-fee EV. Size stakes conservatively within `max_stake_per_trade` (smaller on 90-95c or stacked exposure).
 
@@ -536,7 +536,10 @@ class Brain:
                 if bonus_cnt >= 1.0:
                     signals.append("bonus free-throw tailwind")
         else:  # Spread
-            if game.margin <= 4 and game.period >= 4:
+            if game.period >= 4 and game.margin <= 5 and game.clock_seconds <= 300.0 and rung.strike <= 7.5:
+                danger += 1
+                signals.append("close-Q4 intentional-foul spread risk")
+            elif game.margin <= 4 and game.period >= 4:
                 caution += 1
                 signals.append("tight late-game margin volatility")
             elif blowout >= 0.5:
@@ -568,8 +571,15 @@ class Brain:
             groups.append((qm.get("total") or [], q_proj_tot))
             groups.append((qm.get("spread") or [], None))
 
+        open_buckets = {
+            (r["segment"], r["kind"])
+            for r in (self.engine.open_rows() if hasattr(self.engine, "open_rows") else [])
+            if r["game_id"] == game.id and r.get("strategy_id") == "autonomous_brain"
+        }
         for rungs, proj_mean in groups:
             for r in rungs:
+                if (r.segment, r.kind) in open_buckets:
+                    continue
                 if r.p_under is None or r.volume < BRAIN_MIN_VOLUME:
                     continue
                 for side, ask, bid, p_win in (

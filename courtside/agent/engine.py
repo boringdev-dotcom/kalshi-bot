@@ -75,6 +75,7 @@ BRAIN_STACKED_COOLDOWN_S = 180.0 # calmer scan cadence when already holding >=2 
 BRAIN_ROUTINE_SCAN_S = 240.0     # routine Brain re-scan interval during live play
 BRAIN_SCORE_TRIGGER_PTS = 10     # score change that triggers a fresh Brain look after cooldown
 TICKER_EXIT_COOLDOWN_S = 300.0   # cooldown before re-entering the exact same ticker after Watch sells it
+MAX_GAME_LOSS_DOLLARS = 18.0     # per-game realized loss stop so one wild game cannot wipe out a slate
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "trading_mode": "paper",
@@ -1263,6 +1264,14 @@ class Engine:
             return "exposure", f"${acct['exposure']:,.0f} already at risk; another ${stake:,.0f} would pass the ${s['max_total_exposure']:,.0f} exposure cap."
         return None
 
+    def _game_realized_pnl(self, game_id: str) -> float:
+        row = self.db.one(
+            "SELECT COALESCE(SUM(pnl), 0) AS total FROM positions "
+            "WHERE game_id=? AND status='closed' AND training=0 AND strategy_id='autonomous_brain'",
+            [game_id],
+        )
+        return float((row or {}).get("total") or 0.0)
+
     async def _scan_entries(self) -> None:
         open_all = self.open_rows()
         held_buckets = {(r["game_id"], r["segment"]) for r in open_all}
@@ -1284,6 +1293,8 @@ class Engine:
                     if game.state != "live" or game.id in self._reviewing:
                         continue
                     if float((game.context or {}).get("feed_stale_until") or 0.0) > time.time():
+                        continue
+                    if self._game_realized_pnl(game.id) <= -MAX_GAME_LOSS_DOLLARS:
                         continue
                     block = self._limit_block(1.0)
                     if block is not None:
@@ -1553,8 +1564,35 @@ class Engine:
                     ),
                 )
                 return
-            # Safety rail: never duplicate the exact same open ticker on this game
-            if any(r["game_id"] == game.id and r["ticker"] == ticker for r in self.open_rows()):
+            # Safety rail: never duplicate the exact same open ticker, never stack correlated
+            # rungs in the same (segment, kind) bucket, and honor per-game loss stop.
+            if self._game_realized_pnl(game.id) <= -MAX_GAME_LOSS_DOLLARS:
+                self._skip(
+                    game,
+                    Skip(
+                        "game_loss_stop",
+                        f"Pass on {game.label}: per-game loss limit reached",
+                        f"Autonomous Brain already lost ${abs(self._game_realized_pnl(game.id)):.2f} on {game.label}; stopping new entries on this game.",
+                    ),
+                )
+                return
+            open_here = [r for r in self.open_rows() if r["game_id"] == game.id]
+            if any(r["ticker"] == ticker for r in open_here):
+                return
+            if any(
+                r.get("strategy_id") == "autonomous_brain"
+                and r["segment"] == rung.segment
+                and r["kind"] == rung.kind
+                for r in open_here
+            ):
+                self._skip(
+                    game,
+                    Skip(
+                        "correlated_bucket",
+                        f"Pass on {game.label}: already holding a {rung.segment.upper()} {rung.kind}",
+                        f"Already holding an open {rung.segment.upper()} {rung.kind} on {game.label}; avoiding correlated multi-rung stacking on the same outcome.",
+                    ),
+                )
                 return
 
             acct = self.account()

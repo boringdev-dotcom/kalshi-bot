@@ -111,6 +111,17 @@ def test_brain_live_board_exposes_80_to_95c_overs_and_unders_with_safe_zone():
     assert zone == "DANGER"
     assert any("dribble-out" in s for s in sigs)
 
+    # Close-Q4 intentional-foul spread guard: 4-pt game with 3:00 left on tight +5.5 spread MUST be DANGER!
+    g.clock = "3:00"
+    g.clock_seconds = 180.0
+    q4_tight_spread = Rung(
+        ticker="KXNBASPREAD-BOSNYK-BOS5", strike=5.5, segment="game", kind="spread", team="BOS", other_team="NYK",
+        no_ask=85, no_bid=83, yes_ask=17, yes_bid=15, p_under=0.88, volume=400.0,
+    )
+    z_sp, sigs_sp = brain._assess_zone(g, q4_tight_spread, "under", 0.88)
+    assert z_sp == "DANGER"
+    assert any("intentional-foul" in s for s in sigs_sp)
+
 
 def test_autonomous_brain_trades_80_to_95c_over_and_allows_stacking_on_same_game():
     engine = make_engine()
@@ -467,22 +478,38 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
     assert res_lagging_loser["zone"] == "DANGER"
     assert res_lagging_loser["wake_claude"] is True
 
-    # Already-dead 10c bid with negative sell EV: do NOT panic-sell for pennies.
-    res_dead_bid = pred_model.score_watch(
+    # Sub-35c Quarter bid (26c): do NOT dump volatile Quarter bets for pennies right before settlement!
+    res_qtr_low_bid = pred_model.score_watch(
         pred=pred,
         p_now=0.48,
         p_entry=0.88,
         p_prev=0.65,
         p_3step=0.80,
         p_min=0.48,
-        bid_cents=10,
+        bid_cents=26,
         segment="q2",
         kind="total",
         side="under",
     )
-    assert res_dead_bid is not None
-    assert res_dead_bid["recommend_sell"] is False
-    assert res_dead_bid["wake_claude"] is False
+    assert res_qtr_low_bid is not None
+    assert res_qtr_low_bid["recommend_sell"] is False
+    assert res_qtr_low_bid["wake_claude"] is False
+
+    # Same 26c bid on Full-Game (floor 20c) STILL wakes Watch to save real Full-Game losers!
+    res_fg_26_bid = pred_model.score_watch(
+        pred=pred,
+        p_now=0.48,
+        p_entry=0.88,
+        p_prev=0.65,
+        p_3step=0.80,
+        p_min=0.48,
+        bid_cents=26,
+        segment="game",
+        kind="spread",
+        side="over",
+    )
+    assert res_fg_26_bid is not None
+    assert res_fg_26_bid["wake_claude"] is True
 
     # Real Apollo recommend_sell (win chance ~48% vs generous 58c bid) MUST flag DANGER and wake Watch!
     res_danger = pred_model.score_watch(
@@ -598,5 +625,85 @@ def test_same_game_watch_exit_blocks_immediate_reentry_on_next_strike():
     engine.brain = ReentryBrain()
     asyncio.run(engine._autonomous_scan(g.id))
     assert len(engine.open_rows()) == 0
+
+
+def test_correlated_bucket_cap_and_per_game_loss_stop():
+    engine = make_engine()
+    asyncio.run(engine.update_settings({
+        "agent_enabled": True,
+        "claude_review": True,
+        "max_stake_per_trade": 20.0,
+        "max_open_positions": 4,
+        "max_total_exposure": 100.0,
+    }))
+    g = _game_with_board()
+    g.quarter_markets["q2"]["total"].append(
+        Rung(ticker="KXNBA2QTOTAL-BOSNYK-54", strike=54.5, segment="q2", kind="total",
+             no_ask=18, no_bid=16, yes_ask=85, yes_bid=83, p_under=0.10, volume=400.0)
+    )
+    engine.games, engine.by_id = [g], {g.id: g}
+
+    # Open first Q2 total -> succeeds
+    asyncio.run(
+        engine.open_position(
+            g, g.quarter_markets["q2"]["total"][0], "over", 10, 84,
+            opened_by="agent", strategy_id="autonomous_brain", watch=True,
+        )
+    )
+
+    # Attempt to stack a second correlated Q2 total on the exact same game -> blocked!
+    class StackSameBucketBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            return {
+                "action": "buy",
+                "ticker": "KXNBA2QTOTAL-BOSNYK-54",
+                "side": "over",
+                "stake_dollars": 10.0,
+                "confidence": 0.90,
+                "reasoning": "Correlated second Q2 Over.",
+                "_markets": {"KXNBA2QTOTAL-BOSNYK-54:over": {"ask_cents": 85, "apollo_p_win": 0.90, "net_ev_cents": 4.0}},
+                "_memory_ids": [],
+                "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = StackSameBucketBrain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert len(engine.open_rows()) == 1
+
+    # Also test per-game loss stop (-$18 realized loss stops new entries on this game!)
+    engine.db.insert("positions", {
+        "game_id": g.id, "game_label": g.label, "ticker": "KXNBA1QTOTAL-BOSNYK-50",
+        "strike": 50.5, "side": "over", "segment": "q1", "kind": "total", "team": None,
+        "label": "Q1 Over 50.5", "contracts": 25.0, "entry_price": 85, "cost": 21.50,
+        "fees": 0.25, "opened_at": "2026-12-19T00:00:00Z", "closed_at": "2026-12-19T00:15:00Z",
+        "opened_by": "agent", "mode": "paper", "simulated": False, "strategy_id": "autonomous_brain",
+        "status": "closed", "exit_price": 0, "pnl": -21.50, "training": 0,
+    })
+    assert engine._game_realized_pnl(g.id) <= -18.0
+    g.period = 3
+    class TryFullGameAfterLossStop:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            return {
+                "action": "buy",
+                "ticker": "KXNBATOTAL-BOSNYK-235",
+                "side": "under",
+                "stake_dollars": 10.0,
+                "confidence": 0.90,
+                "reasoning": "Trying after loss stop.",
+                "_markets": {"KXNBATOTAL-BOSNYK-235:under": {"ask_cents": 85, "apollo_p_win": 0.90, "net_ev_cents": 4.0}},
+                "_memory_ids": [],
+                "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = TryFullGameAfterLossStop()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert len(engine.open_rows()) == 1  # blocked by -$18 per-game loss stop!
+
 
 
