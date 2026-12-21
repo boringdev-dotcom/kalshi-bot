@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ..agent.brain import Brain
+from .analytics import load_analytics_payload
 from .auth import COOKIE, Auth
 from ..agent.engine import Engine, TradeError
 from ..agent.playbook import STRATEGIES
@@ -369,6 +370,11 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
     @app.get("/api/benchmarks")
     async def get_benchmarks() -> dict[str, Any]:
         return load_benchmarks_payload()
+
+    @app.get("/api/analytics")
+    async def get_analytics(days: int = 7, post_ws: bool = False) -> dict[str, Any]:
+        """Live NBA trade analytics by entry cent, Spread/Total, Over/Under, Quarter/FG, and Watch exits."""
+        return await load_analytics_payload(engine.kalshi, db, days=days, post_ws_only=post_ws)
 
     @app.post("/api/sim/train")
     async def sim_train(body: TrainBody) -> dict[str, Any]:

@@ -706,4 +706,42 @@ def test_correlated_bucket_cap_and_per_game_loss_stop():
     assert len(engine.open_rows()) == 1  # blocked by -$18 per-game loss stop!
 
 
+def test_analytics_aggregation_by_cent_spread_total_over_under():
+    from courtside.api.analytics import aggregate_trades, classify_nba_ticker
+
+    assert classify_nba_ticker("KXNBA2QTOTAL-26DEC20SACMIA-60") == ("Q2", "total", "SACMIA")
+    assert classify_nba_ticker("KXNBASPREAD-26DEC20UTACLE-CLE6") == ("FG", "spread", "UTACLE")
+    assert classify_nba_ticker("KXSOCCERTOTAL-26DEC20ARSMUN-7") is None
+
+    sample = [
+        {
+            "t": "2026-12-20T01:00:00Z", "tk": "KXNBA2QTOTAL-26DEC20SACMIA-60", "game": "SACMIA",
+            "seg": "Q2", "kind": "total", "side": "yes", "cnt": 10.0, "entry_px": 81.0,
+            "cost": 8.20, "exited": False, "exit_px": None, "won_held": False,
+            "actual_pnl": -8.20, "held_pnl": -8.20, "watch_delta": 0.0, "fees": 0.10,
+        },
+        {
+            "t": "2026-12-20T02:00:00Z", "tk": "KXNBASPREAD-26DEC20UTACLE-CLE6", "game": "UTACLE",
+            "seg": "FG", "kind": "spread", "side": "no", "cnt": 10.0, "entry_px": 85.0,
+            "cost": 8.60, "exited": True, "exit_px": 48.0, "won_held": False,
+            "actual_pnl": -3.90, "held_pnl": -8.60, "watch_delta": 4.70, "fees": 0.20,
+        },
+        {
+            "t": "2026-12-20T03:00:00Z", "tk": "KXNBATOTAL-26DEC20UTACLE-228", "game": "UTACLE",
+            "seg": "FG", "kind": "total", "side": "no", "cnt": 10.0, "entry_px": 89.0,
+            "cost": 8.97, "exited": False, "exit_px": None, "won_held": True,
+            "actual_pnl": 1.03, "held_pnl": 1.03, "watch_delta": 0.0, "fees": 0.07,
+        },
+    ]
+    out = aggregate_trades(sample, source="kalshi", days=7)
+    assert out["summary"]["trades"] == 3
+    assert out["summary"]["wins"] == 1 and out["summary"]["losses"] == 2
+    assert {g["label"] for g in out["by_cent_bucket"]} == {"80-82c", "83-85c", "89-91c"}
+    assert {g["label"] for g in out["by_kind"]} == {"Spread", "Total"}
+    assert {g["label"] for g in out["by_side"]} == {"Over / YES", "Under / NO"}
+    assert len(out["by_watch_exit"]) == 1 and out["by_watch_exit"][0]["label"] == "45-55c"
+    assert out["by_watch_exit"][0]["watch_delta"] == 4.70
+
+
+
 

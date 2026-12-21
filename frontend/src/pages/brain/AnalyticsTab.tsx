@@ -1,0 +1,588 @@
+import clsx from 'clsx'
+import { RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ComposedChart,
+  Line,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import { api, ApiError } from '../../api'
+import { Badge, Button, Card, Empty, SectionTitle, Segmented, Skeleton } from '../../components/ui'
+import type { AnalyticsGroup, AnalyticsPayload } from '../../types'
+
+type MetricKey = 'actual_pnl' | 'held_pnl' | 'edge_pct' | 'watch_delta'
+type DaysOption = '1' | '3' | '7' | '14'
+type CentView = 'bucket' | 'exact'
+
+const GREEN = '#19c37d'
+const RED = '#f2594b'
+const BLUE = '#60a5fa'
+const GOLD = '#e5a44c'
+
+function fmtMoney(v: number, sign = true): string {
+  const s = sign && v > 0 ? '+' : v < 0 ? '-' : ''
+  return `${s}$${Math.abs(v).toFixed(2)}`
+}
+
+function fmtPct(v: number, sign = false): string {
+  const s = sign && v > 0 ? '+' : ''
+  return `${s}${v.toFixed(1)}%`
+}
+
+function metricValue(g: AnalyticsGroup, m: MetricKey): number {
+  return g[m]
+}
+
+function formatMetric(v: number, m: MetricKey): string {
+  return m === 'edge_pct' ? fmtPct(v, true) : fmtMoney(v, true)
+}
+
+function ChartTooltip({
+  active,
+  payload,
+  metric,
+}: {
+  active?: boolean
+  payload?: Array<{ payload: AnalyticsGroup }>
+  metric: MetricKey
+}) {
+  if (!active || !payload?.length) return null
+  const g = payload[0].payload
+  return (
+    <div className="rounded-xl border border-white/10 bg-[#121318]/95 px-3.5 py-2.5 text-xs shadow-xl backdrop-blur">
+      <div className="font-semibold text-white">{g.label}</div>
+      <div className="mt-1.5 space-y-0.5 font-mono tabular-nums text-slate-300">
+        <div>
+          Record: <span className="text-white">{g.wins}W–{g.losses}L</span> ({g.win_rate.toFixed(1)}% vs {g.breakeven.toFixed(1)}% BE)
+        </div>
+        <div>
+          Edge vs BE:{' '}
+          <span className={g.edge_pct >= 0 ? 'text-mint' : 'text-coral'}>{fmtPct(g.edge_pct, true)}</span>
+        </div>
+        <div>
+          Actual P&amp;L:{' '}
+          <span className={g.actual_pnl >= 0 ? 'text-mint' : 'text-coral'}>{fmtMoney(g.actual_pnl)}</span> ({fmtPct(g.actual_roi, true)} ROI)
+        </div>
+        <div>
+          Held P&amp;L:{' '}
+          <span className={g.held_pnl >= 0 ? 'text-mint' : 'text-coral'}>{fmtMoney(g.held_pnl)}</span> ({fmtPct(g.held_roi, true)} ROI)
+        </div>
+        <div>
+          Watch Δ:{' '}
+          <span className={g.watch_delta >= 0 ? 'text-mint' : 'text-coral'}>{fmtMoney(g.watch_delta)}</span> ({g.saves}sv / {g.shakes}sh)
+        </div>
+        <div className="pt-0.5 text-[11px] text-mute">
+          Staked ${g.staked.toFixed(2)} · Avg {g.avg_entry.toFixed(1)}¢ · Active metric {formatMetric(metricValue(g, metric), metric)}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function SummaryTable({ rows, title }: { rows: AnalyticsGroup[]; title?: string }) {
+  if (!rows.length) return null
+  return (
+    <div className="mt-4 overflow-x-auto">
+      {title && <div className="mb-2 text-xs font-medium text-mute">{title}</div>}
+      <table className="w-full min-w-[540px] border-collapse text-left text-xs">
+        <thead>
+          <tr className="border-b border-hair text-[11px] uppercase tracking-wider text-mute">
+            <th className="py-2 pr-3 font-medium">Bucket</th>
+            <th className="px-2 py-2 text-right font-medium">Record</th>
+            <th className="px-2 py-2 text-right font-medium">Win % (vs BE)</th>
+            <th className="px-2 py-2 text-right font-medium">Actual</th>
+            <th className="px-2 py-2 text-right font-medium">Held</th>
+            <th className="px-2 py-2 text-right font-medium">Watch Δ</th>
+            <th className="pl-2 py-2 text-right font-medium">Staked</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-white/[0.04] font-mono tabular-nums">
+          {rows.map((r) => (
+            <tr key={r.label} className="hover:bg-white/[0.02]">
+              <td className="py-2 pr-3 font-sans font-medium text-slate-200">{r.label}</td>
+              <td className="px-2 py-2 text-right text-slate-300">
+                {r.wins}W–{r.losses}L <span className="text-mute">({r.trades})</span>
+              </td>
+              <td className="px-2 py-2 text-right">
+                <span className="text-slate-200">{r.win_rate.toFixed(1)}%</span>{' '}
+                <span className={r.edge_pct >= 0 ? 'text-mint' : 'text-coral'}>({fmtPct(r.edge_pct, true)})</span>
+              </td>
+              <td className={clsx('px-2 py-2 text-right font-semibold', r.actual_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+                {fmtMoney(r.actual_pnl)}
+              </td>
+              <td className={clsx('px-2 py-2 text-right', r.held_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+                {fmtMoney(r.held_pnl)}
+              </td>
+              <td className={clsx('px-2 py-2 text-right', r.watch_delta > 0 ? 'text-mint' : r.watch_delta < 0 ? 'text-coral' : 'text-mute')}>
+                {r.exits > 0 ? `${fmtMoney(r.watch_delta)} (${r.saves}/${r.exits})` : '—'}
+              </td>
+              <td className="pl-2 py-2 text-right text-mute">${r.staked.toFixed(0)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ComparisonPill({ group }: { group: AnalyticsGroup }) {
+  return (
+    <div className="rounded-xl border border-hair bg-white/[0.02] p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-white">{group.label}</span>
+        <span className="font-mono text-[11px] text-mute">{group.wins}W–{group.losses}L</span>
+      </div>
+      <div className="mt-2 flex items-baseline justify-between gap-2 font-mono tabular-nums">
+        <span className={clsx('text-lg font-semibold', group.actual_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+          {fmtMoney(group.actual_pnl)}
+        </span>
+        <span className={clsx('text-xs', group.edge_pct >= 0 ? 'text-mint' : 'text-coral')}>
+          {group.win_rate.toFixed(1)}% ({fmtPct(group.edge_pct, true)})
+        </span>
+      </div>
+      <div className="mt-1 flex items-center justify-between text-[11px] font-mono text-mute">
+        <span>Held {fmtMoney(group.held_pnl)}</span>
+        <span>Watch {fmtMoney(group.watch_delta)}</span>
+      </div>
+    </div>
+  )
+}
+
+export default function AnalyticsTab() {
+  const [days, setDays] = useState<DaysOption>('7')
+  const [postWs, setPostWs] = useState(false)
+  const [metric, setMetric] = useState<MetricKey>('actual_pnl')
+  const [centView, setCentView] = useState<CentView>('bucket')
+  const [kindFilter, setKindFilter] = useState<'all' | 'spread' | 'total'>('all')
+  const [sideFilter, setSideFilter] = useState<'all' | 'over' | 'under'>('all')
+  const [data, setData] = useState<AnalyticsPayload | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [err, setErr] = useState('')
+
+  const load = useCallback(async (d: DaysOption, ws: boolean) => {
+    setLoading(true)
+    setErr('')
+    try {
+      const res = await api.analytics(Number(d), ws)
+      setData(res)
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : 'Could not load analytics')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load(days, postWs)
+  }, [days, postWs, load])
+
+  const centRows = useMemo(() => {
+    if (!data) return []
+    return centView === 'bucket' ? data.by_cent_bucket : data.by_exact_cent
+  }, [data, centView])
+
+  const filteredTrades = useMemo(() => {
+    if (!data) return []
+    return data.recent_trades.filter((t) => {
+      if (kindFilter !== 'all' && t.kind !== kindFilter) return false
+      const isOver = t.side === 'OVER' || t.side === 'YES'
+      if (sideFilter === 'over' && !isOver) return false
+      if (sideFilter === 'under' && isOver) return false
+      return true
+    })
+  }, [data, kindFilter, sideFilter])
+
+  const metricLabel: Record<MetricKey, string> = {
+    actual_pnl: 'Actual P&L ($)',
+    held_pnl: 'Held-to-Settlement P&L ($)',
+    edge_pct: 'Win Rate Edge vs Breakeven (%)',
+    watch_delta: 'Watch Net Impact ($)',
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Controls Bar */}
+      <Card className="p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Segmented<DaysOption>
+              id="analytics-days"
+              size="sm"
+              value={days}
+              onChange={setDays}
+              options={[
+                { value: '1', label: 'Today' },
+                { value: '3', label: '3D' },
+                { value: '7', label: '7D' },
+                { value: '14', label: '14D' },
+              ]}
+            />
+            <button
+              type="button"
+              onClick={() => setPostWs((v) => !v)}
+              className={clsx(
+                'rounded-full border px-3 py-1.5 text-xs font-medium transition-colors',
+                postWs
+                  ? 'border-mint/40 bg-mint/15 text-mint'
+                  : 'border-hair bg-white/[0.03] text-mute hover:text-white',
+              )}
+            >
+              {postWs ? 'Post-WS only (Dec 17+)' : 'All fills in window'}
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Segmented<MetricKey>
+              id="analytics-metric"
+              size="sm"
+              value={metric}
+              onChange={setMetric}
+              options={[
+                { value: 'actual_pnl', label: 'Actual $' },
+                { value: 'held_pnl', label: 'Held $' },
+                { value: 'edge_pct', label: 'Edge %' },
+                { value: 'watch_delta', label: 'Watch Δ' },
+              ]}
+            />
+            <Button variant="ghost" size="sm" onClick={() => void load(days, postWs)} loading={loading}>
+              {!loading && <RefreshCw size={14} />}
+            </Button>
+          </div>
+        </div>
+        {data && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-mute">
+            <Badge tone={data.source === 'kalshi' ? 'mint' : undefined}>
+              {data.source === 'kalshi' ? 'Live Kalshi fills' : 'Local DB'}
+            </Badge>
+            <span>{data.summary.trades} graded NBA trades · Fees ${data.summary.fees.toFixed(2)} · Staked ${data.summary.staked.toFixed(0)}</span>
+          </div>
+        )}
+      </Card>
+
+      {err && (
+        <Card className="p-4 text-sm text-coral">{err}</Card>
+      )}
+
+      {loading && !data ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+          <Skeleton className="h-24" />
+        </div>
+      ) : !data || data.summary.trades === 0 ? (
+        <Card className="p-6">
+          <Empty title="No graded NBA trades in this window" body="Switch to 7D or 14D to inspect historical Kalshi fills." />
+        </Card>
+      ) : (
+        <>
+          {/* Headline KPI Cards */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Card className="p-4">
+              <div className="text-[11px] uppercase tracking-wider text-mute">Actual P&amp;L</div>
+              <div className={clsx('num mt-1 text-2xl font-semibold', data.summary.actual_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+                {fmtMoney(data.summary.actual_pnl)}
+              </div>
+              <div className="mt-1 font-mono text-xs text-mute">
+                {fmtPct(data.summary.actual_roi, true)} ROI · ${data.summary.staked.toFixed(0)} staked
+              </div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-[11px] uppercase tracking-wider text-mute">Held-to-Settlement</div>
+              <div className={clsx('num mt-1 text-2xl font-semibold', data.summary.held_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+                {fmtMoney(data.summary.held_pnl)}
+              </div>
+              <div className="mt-1 font-mono text-xs text-mute">
+                {fmtPct(data.summary.held_roi, true)} ROI if zero exits
+              </div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-[11px] uppercase tracking-wider text-mute">Win Rate vs BE</div>
+              <div className="num mt-1 text-2xl font-semibold text-white">
+                {data.summary.win_rate.toFixed(1)}%
+              </div>
+              <div className="mt-1 font-mono text-xs">
+                <span className="text-slate-300">{data.summary.wins}W–{data.summary.losses}L</span>{' '}
+                <span className={data.summary.edge_pct >= 0 ? 'text-mint' : 'text-coral'}>
+                  ({fmtPct(data.summary.edge_pct, true)} vs {data.summary.breakeven.toFixed(1)}%)
+                </span>
+              </div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-[11px] uppercase tracking-wider text-mute">Watch Net Impact</div>
+              <div className={clsx('num mt-1 text-2xl font-semibold', data.summary.watch_delta >= 0 ? 'text-mint' : 'text-coral')}>
+                {fmtMoney(data.summary.watch_delta)}
+              </div>
+              <div className="mt-1 font-mono text-xs text-mute">
+                {data.summary.exits} exits · {data.summary.saves} saves / {data.summary.shakes} shakes
+              </div>
+            </Card>
+          </div>
+
+          {/* 1. Entry Cent Breakdown Chart */}
+          <Card className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <SectionTitle>By Entry Price (Cents)</SectionTitle>
+                <p className="hint mt-0.5">Compare tight 80–82¢ lines against 83–91¢ and 92–95¢ · showing {metricLabel[metric]}</p>
+              </div>
+              <Segmented<CentView>
+                id="cent-view"
+                size="sm"
+                value={centView}
+                onChange={setCentView}
+                options={[
+                  { value: 'bucket', label: 'Buckets' },
+                  { value: 'exact', label: 'Exact ¢' },
+                ]}
+              />
+            </div>
+            <div className="mt-4 h-[250px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={centRows} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fill: '#9ca3af', fontSize: 12 }} axisLine={false} tickLine={false} />
+                  <YAxis
+                    tick={{ fill: '#9ca3af', fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(v) => (metric === 'edge_pct' ? `${v}%` : `$${v}`)}
+                  />
+                  <ReferenceLine y={0} stroke="rgba(255,255,255,0.2)" />
+                  <Tooltip content={<ChartTooltip metric={metric} />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+                  <Bar dataKey={metric} radius={[6, 6, 0, 0]} maxBarSize={52}>
+                    {centRows.map((entry) => (
+                      <Cell key={entry.label} fill={metricValue(entry, metric) >= 0 ? GREEN : RED} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <SummaryTable rows={data.by_cent_bucket} />
+          </Card>
+
+          {/* 2. Spread vs Total & Over vs Under Quick Comparison */}
+          <div className="grid gap-4 lg:grid-cols-3">
+            <Card className="p-4">
+              <SectionTitle>Spread vs Total</SectionTitle>
+              <div className="mt-3 space-y-2.5">
+                {data.by_kind.map((g) => (
+                  <ComparisonPill key={g.label} group={g} />
+                ))}
+              </div>
+            </Card>
+            <Card className="p-4">
+              <SectionTitle>Over / YES vs Under / NO</SectionTitle>
+              <div className="mt-3 space-y-2.5">
+                {data.by_side.map((g) => (
+                  <ComparisonPill key={g.label} group={g} />
+                ))}
+              </div>
+            </Card>
+            <Card className="p-4">
+              <SectionTitle>Quarter vs Full-Game</SectionTitle>
+              <div className="mt-3 space-y-2.5">
+                {data.by_scope.map((g) => (
+                  <ComparisonPill key={g.label} group={g} />
+                ))}
+              </div>
+            </Card>
+          </div>
+
+          {/* 3. Full 8-Way Market Type Matrix */}
+          <Card className="p-5">
+            <SectionTitle>Market Matrix (Quarter/FG × Spread/Total × Over/Under)</SectionTitle>
+            <p className="hint mt-0.5">Pinpoints exact winning vs. bleeding market combinations · showing {metricLabel[metric]}</p>
+            <div className="mt-4 h-[310px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={data.by_market_type} layout="vertical" margin={{ top: 4, right: 20, left: 20, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" horizontal={false} />
+                  <XAxis
+                    type="number"
+                    tick={{ fill: '#9ca3af', fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                    tickFormatter={(v) => (metric === 'edge_pct' ? `${v}%` : `$${v}`)}
+                  />
+                  <YAxis
+                    type="category"
+                    dataKey="label"
+                    width={120}
+                    tick={{ fill: '#e5e7eb', fontSize: 12 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <ReferenceLine x={0} stroke="rgba(255,255,255,0.22)" />
+                  <Tooltip content={<ChartTooltip metric={metric} />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+                  <Bar dataKey={metric} radius={[0, 6, 6, 0]} maxBarSize={26}>
+                    {data.by_market_type.map((entry) => (
+                      <Cell key={entry.label} fill={metricValue(entry, metric) >= 0 ? GREEN : RED} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <SummaryTable rows={data.by_market_type} />
+          </Card>
+
+          {/* 4. By Quarter & By Watch Exit Price */}
+          <div className="grid gap-5 lg:grid-cols-2">
+            <Card className="p-5">
+              <SectionTitle>By Quarter (Q1–Q4 vs Full-Game)</SectionTitle>
+              <div className="mt-4 h-[220px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={data.by_segment} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <XAxis dataKey="label" tick={{ fill: '#9ca3af', fontSize: 12 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: '#9ca3af', fontSize: 12 }} axisLine={false} tickLine={false} tickFormatter={(v) => (metric === 'edge_pct' ? `${v}%` : `$${v}`)} />
+                    <ReferenceLine y={0} stroke="rgba(255,255,255,0.2)" />
+                    <Tooltip content={<ChartTooltip metric={metric} />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+                    <Bar dataKey={metric} radius={[6, 6, 0, 0]} maxBarSize={44}>
+                      {data.by_segment.map((entry) => (
+                        <Cell key={entry.label} fill={metricValue(entry, metric) >= 0 ? GREEN : RED} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+
+            <Card className="p-5">
+              <SectionTitle>Watch Exits by Exit Price (Watch Δ $)</SectionTitle>
+              <p className="hint mt-0.5">Shows whether sub-35¢ exits lose money while 35–55¢ exits save money</p>
+              {data.by_watch_exit.length === 0 ? (
+                <div className="mt-8 text-center text-xs text-mute">No Watch exits in this window.</div>
+              ) : (
+                <div className="mt-4 h-[220px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={data.by_watch_exit} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fill: '#9ca3af', fontSize: 12 }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fill: '#9ca3af', fontSize: 12 }} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v}`} />
+                      <ReferenceLine y={0} stroke="rgba(255,255,255,0.2)" />
+                      <Tooltip content={<ChartTooltip metric="watch_delta" />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
+                      <Bar dataKey="watch_delta" radius={[6, 6, 0, 0]} maxBarSize={48}>
+                        {data.by_watch_exit.map((entry) => (
+                          <Cell key={entry.label} fill={entry.watch_delta >= 0 ? GREEN : RED} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </Card>
+          </div>
+
+          {/* 5. Daily Progression (Actual vs Held) */}
+          {data.by_day.length > 0 && (
+            <Card className="p-5">
+              <SectionTitle>Daily NBA P&amp;L &amp; Cumulative Curve</SectionTitle>
+              <p className="hint mt-0.5">Bars = daily actual P&amp;L · Blue line = cumulative Actual · Gold dashed = cumulative Held-to-Settlement</p>
+              <div className="mt-4 h-[250px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={data.by_day} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <XAxis dataKey="label" tick={{ fill: '#9ca3af', fontSize: 12 }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fill: '#9ca3af', fontSize: 12 }} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v}`} />
+                    <ReferenceLine y={0} stroke="rgba(255,255,255,0.2)" />
+                    <Tooltip content={<ChartTooltip metric="actual_pnl" />} />
+                    <Bar dataKey="actual_pnl" radius={[5, 5, 0, 0]} maxBarSize={36}>
+                      {data.by_day.map((d) => (
+                        <Cell key={d.label} fill={d.actual_pnl >= 0 ? 'rgba(25,195,125,0.75)' : 'rgba(242,89,75,0.75)'} />
+                      ))}
+                    </Bar>
+                    <Line type="monotone" dataKey="cum_actual_pnl" stroke={BLUE} strokeWidth={2.5} dot={{ r: 3.5 }} />
+                    <Line type="monotone" dataKey="cum_held_pnl" stroke={GOLD} strokeWidth={2} strokeDasharray="4 4" dot={{ r: 3 }} />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+              <SummaryTable rows={data.by_day} />
+            </Card>
+          )}
+
+          {/* 6. Recent Trades Ledger */}
+          <Card className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SectionTitle>Recent Graded NBA Trades ({filteredTrades.length})</SectionTitle>
+              <div className="flex flex-wrap items-center gap-2">
+                <Segmented<'all' | 'spread' | 'total'>
+                  id="ledger-kind"
+                  size="sm"
+                  value={kindFilter}
+                  onChange={setKindFilter}
+                  options={[
+                    { value: 'all', label: 'All' },
+                    { value: 'spread', label: 'Spreads' },
+                    { value: 'total', label: 'Totals' },
+                  ]}
+                />
+                <Segmented<'all' | 'over' | 'under'>
+                  id="ledger-side"
+                  size="sm"
+                  value={sideFilter}
+                  onChange={setSideFilter}
+                  options={[
+                    { value: 'all', label: 'Both' },
+                    { value: 'over', label: 'Over/YES' },
+                    { value: 'under', label: 'Under/NO' },
+                  ]}
+                />
+              </div>
+            </div>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full min-w-[620px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-hair text-[11px] uppercase tracking-wider text-mute">
+                    <th className="py-2 pr-2 font-medium">Date</th>
+                    <th className="px-2 py-2 font-medium">Game / Market</th>
+                    <th className="px-2 py-2 text-right font-medium">Entry</th>
+                    <th className="px-2 py-2 text-right font-medium">Exit / Res</th>
+                    <th className="px-2 py-2 text-right font-medium">Actual</th>
+                    <th className="pl-2 py-2 text-right font-medium">Held</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.04] font-mono tabular-nums">
+                  {filteredTrades.slice(0, 40).map((t) => (
+                    <tr key={`${t.t}-${t.ticker}`} className="hover:bg-white/[0.02]">
+                      <td className="py-2 pr-2 text-mute">{t.date.slice(5)}</td>
+                      <td className="px-2 py-2 font-sans text-slate-200">
+                        <span className="font-semibold text-white">{t.game}</span>{' '}
+                        <span className="text-mute">{t.segment} {t.kind}</span>{' '}
+                        <Badge tone={t.side === 'OVER' || t.side === 'YES' ? 'gold' : undefined}>{t.side}</Badge>
+                      </td>
+                      <td className="px-2 py-2 text-right text-slate-300">
+                        {t.contracts.toFixed(0)}× @ {t.entry_px.toFixed(0)}¢
+                      </td>
+                      <td className="px-2 py-2 text-right">
+                        {t.exited && t.exit_px != null ? (
+                          <span className={t.watch_delta >= 0 ? 'text-mint' : 'text-coral'}>
+                            Sold {t.exit_px.toFixed(0)}¢ ({fmtMoney(t.watch_delta)})
+                          </span>
+                        ) : (
+                          <span className={t.won_held ? 'text-mint' : 'text-coral'}>{t.won_held ? 'WIN' : 'LOSS'}</span>
+                        )}
+                      </td>
+                      <td className={clsx('px-2 py-2 text-right font-semibold', t.actual_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+                        {fmtMoney(t.actual_pnl)}
+                      </td>
+                      <td className={clsx('pl-2 py-2 text-right', t.held_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+                        {fmtMoney(t.held_pnl)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
+      )}
+    </div>
+  )
+}

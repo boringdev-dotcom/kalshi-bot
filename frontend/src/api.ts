@@ -1,4 +1,5 @@
 import type {
+  AnalyticsPayload,
   AppState,
   BenchmarksPayload,
   ChatEvent,
@@ -143,6 +144,8 @@ export const api = {
   chatHistory: () => req<ChatMessage[]>('/chat/history'),
   clearChat: () => req<{ ok: true }>('/chat/history', json('DELETE')),
   benchmarks: () => req<BenchmarksPayload>('/benchmarks'),
+  analytics: (days = 7, postWs = false) =>
+    req<AnalyticsPayload>(`/analytics${qs({ days, post_ws: postWs ? 'true' : undefined })}`),
   favsLog: (limit = 100) => req<FavsLogPayload>(`/favs/log${qs({ limit })}`),
 }
 

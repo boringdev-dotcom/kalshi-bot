@@ -748,3 +748,64 @@ export interface FavsLogPayload {
   }
   items: FavsLogItem[]
 }
+
+export interface AnalyticsGroup {
+  label: string
+  trades: number
+  wins: number
+  losses: number
+  win_rate: number
+  avg_entry: number
+  breakeven: number
+  edge_pct: number
+  staked: number
+  actual_pnl: number
+  held_pnl: number
+  watch_delta: number
+  actual_roi: number
+  held_roi: number
+  fees: number
+  exits: number
+  saves: number
+  shakes: number
+}
+
+export interface AnalyticsDay extends AnalyticsGroup {
+  cum_actual_pnl: number
+  cum_held_pnl: number
+}
+
+export interface AnalyticsTrade {
+  t: string
+  date: string
+  ticker: string
+  game: string
+  segment: string
+  kind: string
+  side: string
+  contracts: number
+  entry_px: number
+  exit_px: number | null
+  exited: boolean
+  won_held: boolean
+  actual_pnl: number
+  held_pnl: number
+  watch_delta: number
+}
+
+export interface AnalyticsPayload {
+  source: string
+  days: number
+  generated_at: string
+  summary: AnalyticsGroup
+  by_cent_bucket: AnalyticsGroup[]
+  by_exact_cent: AnalyticsGroup[]
+  by_kind: AnalyticsGroup[]
+  by_side: AnalyticsGroup[]
+  by_scope: AnalyticsGroup[]
+  by_segment: AnalyticsGroup[]
+  by_market_type: AnalyticsGroup[]
+  by_watch_exit: AnalyticsGroup[]
+  by_day: AnalyticsDay[]
+  recent_trades: AnalyticsTrade[]
+}

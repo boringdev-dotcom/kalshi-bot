@@ -8,13 +8,14 @@ import AgentChat from '../components/AgentChat'
 import { agentTone } from '../components/Layout'
 import { Button, Card, Segmented, Tabs } from '../components/ui'
 import { useStore } from '../store'
+import AnalyticsTab from './brain/AnalyticsTab'
 import BenchmarksTab from './brain/BenchmarksTab'
 import LearningTab from './brain/LearningTab'
 import MemoryTab from './brain/MemoryTab'
 import Rules from './brain/Playbook'
 
-type Tab = 'activity' | 'rules' | 'memory' | 'learning' | 'benchmarks'
-const TABS: Tab[] = ['activity', 'rules', 'memory', 'learning', 'benchmarks']
+type Tab = 'activity' | 'analytics' | 'rules' | 'memory' | 'learning' | 'benchmarks'
+const TABS: Tab[] = ['activity', 'analytics', 'rules', 'memory', 'learning', 'benchmarks']
 
 /** `?tab=` value → tab, accepting the names the old Brain page used. */
 function readTab(raw: string | null): Tab {
@@ -96,6 +97,7 @@ export default function Agent() {
         className="mb-5 mt-5"
         tabs={[
           { value: 'activity', label: 'Activity' },
+          { value: 'analytics', label: 'Analytics' },
           { value: 'rules', label: 'Rules' },
           { value: 'memory', label: 'Memory' },
           { value: 'learning', label: 'Learning' },
@@ -132,6 +134,7 @@ export default function Agent() {
           </Card>
         </div>
       </div>
+      {tab === 'analytics' && <AnalyticsTab />}
       {tab === 'rules' && <Rules />}
       {tab === 'memory' && <MemoryTab />}
       {tab === 'learning' && <LearningTab />}
