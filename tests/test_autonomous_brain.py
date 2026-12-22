@@ -93,11 +93,32 @@ def test_brain_live_board_exposes_80_to_95c_overs_and_unders_with_safe_zone():
     assert q2_over["net_ev_cents"] > 3.5  # 89 - 84 - ~0.94 fee = +4.06c net EV!
 
     # In Q3+, Full-Game 80-95c markets unlock (while 76c lines remain outside the 80-95c owner band).
+    # FG Spread YES is excluded (Q4 garbage-time backdoor covers), while FG Spread NO and QTR Spread YES stay active.
     g.period = 3
+    g.spreads = [
+        Rung(ticker="KXNBASPREAD-BOSNYK-BOS8", strike=8.5, segment="game", kind="spread", team="BOS", other_team="NYK",
+             yes_ask=85, yes_bid=83, no_ask=17, no_bid=15, p_under=0.11, volume=500.0),
+        Rung(ticker="KXNBASPREAD-BOSNYK-NYK6", strike=6.5, segment="game", kind="spread", team="NYK", other_team="BOS",
+             no_ask=86, no_bid=84, yes_ask=16, yes_bid=14, p_under=0.90, volume=500.0),
+    ]
+    g.quarter_markets["q3"] = {
+        "total": [
+            Rung(ticker="KXNBA3QTOTAL-BOSNYK-54", strike=54.5, segment="q3", kind="total",
+                 no_ask=18, no_bid=16, yes_ask=84, yes_bid=82, p_under=0.11, volume=400.0),
+        ],
+        "spread": [
+            Rung(ticker="KXNBA3QSPREAD-BOSNYK-BOS3", strike=3.5, segment="q3", kind="spread", team="BOS", other_team="NYK",
+                 yes_ask=84, yes_bid=82, no_ask=18, no_bid=16, p_under=0.11, volume=400.0),
+        ],
+    }
     board_q3 = brain._live_board_markets(g)
     keys_q3 = {(m["ticker"], m["side"]) for m in board_q3}
     assert ("KXNBATOTAL-BOSNYK-235", "under") in keys_q3
     assert ("KXNBATOTAL-BOSNYK-225", "under") not in keys_q3
+    assert ("KXNBASPREAD-BOSNYK-BOS8", "over") not in keys_q3  # FG Spread YES filtered out
+    assert ("KXNBASPREAD-BOSNYK-NYK6", "under") in keys_q3     # FG Spread NO kept
+    assert ("KXNBA3QSPREAD-BOSNYK-BOS3", "over") in keys_q3    # QTR Spread YES kept
+    assert ("KXNBA3QTOTAL-BOSNYK-54", "over") in keys_q3       # QTR Total OVER kept
 
     # Final-75s Over dribble-out guard: Q4 Over with 33s left MUST be stamped DANGER!
     g.period = 4
@@ -495,7 +516,7 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
     assert res_qtr_low_bid["recommend_sell"] is False
     assert res_qtr_low_bid["wake_claude"] is False
 
-    # Same 26c bid on Full-Game (floor 20c) STILL wakes Watch to save real Full-Game losers!
+    # Same 26c bid on Full-Game ALSO respects the universal 35c floor (do NOT dump for 20-34c pennies)!
     res_fg_26_bid = pred_model.score_watch(
         pred=pred,
         p_now=0.48,
@@ -506,10 +527,27 @@ def test_score_watch_no_false_alarm_on_sub55_entry():
         bid_cents=26,
         segment="game",
         kind="spread",
-        side="over",
+        side="under",
     )
     assert res_fg_26_bid is not None
-    assert res_fg_26_bid["wake_claude"] is True
+    assert res_fg_26_bid["recommend_sell"] is False
+    assert res_fg_26_bid["wake_claude"] is False
+
+    # Recoverable 42c bid on Full-Game (>=35c floor) STILL wakes Watch to save real Full-Game losers!
+    res_fg_42_bid = pred_model.score_watch(
+        pred=pred,
+        p_now=0.48,
+        p_entry=0.88,
+        p_prev=0.65,
+        p_3step=0.80,
+        p_min=0.48,
+        bid_cents=42,
+        segment="game",
+        kind="spread",
+        side="under",
+    )
+    assert res_fg_42_bid is not None
+    assert res_fg_42_bid["wake_claude"] is True
 
     # Real Apollo recommend_sell (win chance ~48% vs generous 58c bid) MUST flag DANGER and wake Watch!
     res_danger = pred_model.score_watch(

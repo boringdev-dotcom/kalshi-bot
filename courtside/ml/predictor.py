@@ -415,9 +415,9 @@ class NBAPredictor:
         # Pure Apollo Watch flagging: watch_loss.lgb already ingests all 41 live features
         # (win-chance trajectory, bid edge, burst_prob, drought_secs, pace, fouls, starters,
         # blowout score, time left).
-        # Raise the minimum recoverable bid on Quarter bets to 35c (vs 20c on Full-Game) so
-        # Watch never dumps volatile quarter bets for 24-26c right before they settle to 100c.
-        min_exit_bid = 35 if is_q == 1.0 else 20
+        # Require at least a 35c recoverable bid on both Quarter and Full-Game bets so Watch never
+        # panic-dumps crashed positions for 20-34c pennies (44% of <35c exits still came back to win).
+        min_exit_bid = 35
         recommend_sell = (
             bid_cents >= min_exit_bid
             and bid_edge_cents >= min_edge

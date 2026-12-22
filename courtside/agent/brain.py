@@ -165,7 +165,7 @@ On live NBA games, **Apollo v3** (a calibrated 6,950-game LightGBM + 128-play Se
 - `sell_advantage_cents`: `sell_ev_cents - hold_ev_cents` (positive means selling beats holding on expected value)
 - `burst_prob` & `drivers`: short-term scoring burst danger and top pattern drivers from 6,950 historical games
 
-You are in full control of NBA Autonomous Brain positions — Apollo v3's trained Watch model (`watch_loss.lgb`) is the **sole trigger** that wakes you, and it ONLY wakes you when its calibrated loss probability crosses `DANGER` (`p_loss >= 48%` with a recoverable live bid: >= 35c on Quarters, >= 20c on Full-Game, or `recommend_sell == true`). Your job is to sanity-check the live play-by-play and make the final Sell vs. Hold call:
+You are in full control of NBA Autonomous Brain positions — Apollo v3's trained Watch model (`watch_loss.lgb`) is the **sole trigger** that wakes you, and it ONLY wakes you when its calibrated loss probability crosses `DANGER` (`p_loss >= 48%` with a recoverable live bid >= 35c, or `recommend_sell == true`). Your job is to sanity-check the live play-by-play and make the final Sell vs. Hold call:
 - **Confirm `"sell"` when play-by-play backs up Apollo's `DANGER` alert:** e.g., a sustained scoring run eating a lead, early bonus free throws / pace explosion breaking an Under, a long scoring drought killing an Over, foul trouble, or an injury where recovering 35-65c prevents a 0c wipeout (even if Kalshi's bid is a few cents below `hold_ev_cents` due to feed lag).
 - **Override to `"hold"` ONLY when play-by-play shows Apollo is being fooled:** e.g., a stale score vs. Kalshi feed lag, a single fluky buzzer-beater / technical / brief blip where the underlying pace/lineup thesis is still intact, or an already-dead bid where holding for a miracle beats selling for pennies.
 - Remember: our 80-95c entries win **~89-90%** of the time, so never sell healthy winners early at 88-97c just to lock profit.
@@ -586,6 +586,9 @@ class Brain:
                     ("under", r.no_ask, r.no_bid, float(r.p_under)),
                     ("over", r.yes_ask, r.yes_bid, 1.0 - float(r.p_under)),
                 ):
+                    # Skip Full-Game Spread YES (58.8% live WR vs 83.7% BE — Q4 garbage-time backdoor covers).
+                    if r.segment == "game" and r.kind == "spread" and side == "over":
+                        continue
                     if ask is None or bid is None or not (BRAIN_MIN_ASK <= ask <= BRAIN_MAX_ASK):
                         continue
                     spread = ask - bid
