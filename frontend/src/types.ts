@@ -783,6 +783,10 @@ export interface AnalyticsTrade {
   segment: string
   kind: string
   side: string
+  target_label: string | null
+  actual_label: string | null
+  score_detail: string | null
+  cushion_pts: number | null
   contracts: number
   entry_px: number
   exit_px: number | null

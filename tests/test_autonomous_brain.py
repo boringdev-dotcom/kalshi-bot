@@ -745,11 +745,19 @@ def test_correlated_bucket_cap_and_per_game_loss_stop():
 
 
 def test_analytics_aggregation_by_cent_spread_total_over_under():
-    from courtside.api.analytics import aggregate_trades, classify_nba_ticker
+    from courtside.api.analytics import (
+        aggregate_trades,
+        classify_nba_ticker,
+        enrich_trades_with_scores,
+        parse_ticker_target,
+    )
 
     assert classify_nba_ticker("KXNBA2QTOTAL-26DEC20SACMIA-60") == ("Q2", "total", "SACMIA")
     assert classify_nba_ticker("KXNBASPREAD-26DEC20UTACLE-CLE6") == ("FG", "spread", "UTACLE")
     assert classify_nba_ticker("KXSOCCERTOTAL-26DEC20ARSMUN-7") is None
+
+    assert parse_ticker_target("KXNBA2QTOTAL-26DEC20SACMIA-60", "total") == ("20261220", 59.5, None)
+    assert parse_ticker_target("KXNBASPREAD-26DEC20UTACLE-CLE6", "spread") == ("20261220", 5.5, "CLE")
 
     sample = [
         {
@@ -771,6 +779,21 @@ def test_analytics_aggregation_by_cent_spread_total_over_under():
             "actual_pnl": 1.03, "held_pnl": 1.03, "watch_delta": 0.0, "fees": 0.07,
         },
     ]
+    score_map = {
+        ("20261220", "SACMIA"): {
+            "away": "SAC", "home": "MIA", "away_score": 110, "home_score": 115,
+            "away_q": [28, 25, 30, 27], "home_q": [30, 31, 26, 28], "final": True,
+        },
+        ("20261220", "UTACLE"): {
+            "away": "UTA", "home": "CLE", "away_score": 102, "home_score": 112,
+            "away_q": [25, 24, 28, 25], "home_q": [29, 27, 26, 30], "final": True,
+        },
+    }
+    enrich_trades_with_scores(sample, score_map)
+    assert sample[0]["target_label"] == "Over 59.5" and sample[0]["actual_label"] == "56 pts" and sample[0]["cushion_pts"] == -3.5
+    assert sample[1]["target_label"] == "UTA +5.5" and sample[1]["actual_label"] == "UTA -10" and sample[1]["cushion_pts"] == -4.5
+    assert sample[2]["target_label"] == "Under 227.5" and sample[2]["actual_label"] == "214 pts" and sample[2]["cushion_pts"] == 13.5
+
     out = aggregate_trades(sample, source="kalshi", days=7)
     assert out["summary"]["trades"] == 3
     assert out["summary"]["wins"] == 1 and out["summary"]["losses"] == 2
@@ -779,6 +802,8 @@ def test_analytics_aggregation_by_cent_spread_total_over_under():
     assert {g["label"] for g in out["by_side"]} == {"Over / YES", "Under / NO"}
     assert len(out["by_watch_exit"]) == 1 and out["by_watch_exit"][0]["label"] == "45-55c"
     assert out["by_watch_exit"][0]["watch_delta"] == 4.70
+    assert out["recent_trades"][0]["target_label"] == "Under 227.5"
+    assert out["recent_trades"][0]["cushion_pts"] == 13.5
 
 
 

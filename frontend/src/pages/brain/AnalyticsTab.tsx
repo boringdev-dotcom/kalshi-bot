@@ -510,7 +510,23 @@ export default function AnalyticsTab() {
           {/* 6. Recent Trades Ledger */}
           <Card className="p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <SectionTitle>Recent Graded NBA Trades ({filteredTrades.length})</SectionTitle>
+              <div>
+                <SectionTitle>Recent Graded NBA Trades ({filteredTrades.length})</SectionTitle>
+                {(() => {
+                  const withCushion = filteredTrades.filter((t) => t.cushion_pts != null)
+                  if (!withCushion.length) return null
+                  const winCushions = withCushion.filter((t) => t.won_held).map((t) => t.cushion_pts as number)
+                  const avgWin = winCushions.length ? winCushions.reduce((a, b) => a + b, 0) / winCushions.length : null
+                  const tightWins = winCushions.filter((c) => c <= 3.5).length
+                  const comfyWins = winCushions.filter((c) => c >= 7.5).length
+                  return (
+                    <p className="hint mt-0.5">
+                      {avgWin != null ? `Avg winning cushion +${avgWin.toFixed(1)} pts` : 'Target vs final result'}
+                      {winCushions.length > 0 && ` · ${comfyWins} comfortable (≥7.5) · ${tightWins} tight (≤3.5)`}
+                    </p>
+                  )
+                })()}
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <Segmented<'all' | 'spread' | 'total'>
                   id="ledger-kind"
@@ -537,11 +553,13 @@ export default function AnalyticsTab() {
               </div>
             </div>
             <div className="mt-3 overflow-x-auto">
-              <table className="w-full min-w-[620px] border-collapse text-left text-xs">
+              <table className="w-full min-w-[780px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-hair text-[11px] uppercase tracking-wider text-mute">
                     <th className="py-2 pr-2 font-medium">Date</th>
                     <th className="px-2 py-2 font-medium">Game / Market</th>
+                    <th className="px-2 py-2 font-medium">Target</th>
+                    <th className="px-2 py-2 font-medium">Made / Margin</th>
                     <th className="px-2 py-2 text-right font-medium">Entry</th>
                     <th className="px-2 py-2 text-right font-medium">Exit / Res</th>
                     <th className="px-2 py-2 text-right font-medium">Actual</th>
@@ -549,34 +567,62 @@ export default function AnalyticsTab() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/[0.04] font-mono tabular-nums">
-                  {filteredTrades.slice(0, 40).map((t) => (
-                    <tr key={`${t.t}-${t.ticker}`} className="hover:bg-white/[0.02]">
-                      <td className="py-2 pr-2 text-mute">{t.date.slice(5)}</td>
-                      <td className="px-2 py-2 font-sans text-slate-200">
-                        <span className="font-semibold text-white">{t.game}</span>{' '}
-                        <span className="text-mute">{t.segment} {t.kind}</span>{' '}
-                        <Badge tone={t.side === 'OVER' || t.side === 'YES' ? 'gold' : undefined}>{t.side}</Badge>
-                      </td>
-                      <td className="px-2 py-2 text-right text-slate-300">
-                        {t.contracts.toFixed(0)}× @ {t.entry_px.toFixed(0)}¢
-                      </td>
-                      <td className="px-2 py-2 text-right">
-                        {t.exited && t.exit_px != null ? (
-                          <span className={t.watch_delta >= 0 ? 'text-mint' : 'text-coral'}>
-                            Sold {t.exit_px.toFixed(0)}¢ ({fmtMoney(t.watch_delta)})
-                          </span>
-                        ) : (
-                          <span className={t.won_held ? 'text-mint' : 'text-coral'}>{t.won_held ? 'WIN' : 'LOSS'}</span>
-                        )}
-                      </td>
-                      <td className={clsx('px-2 py-2 text-right font-semibold', t.actual_pnl >= 0 ? 'text-mint' : 'text-coral')}>
-                        {fmtMoney(t.actual_pnl)}
-                      </td>
-                      <td className={clsx('pl-2 py-2 text-right', t.held_pnl >= 0 ? 'text-mint' : 'text-coral')}>
-                        {fmtMoney(t.held_pnl)}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredTrades.slice(0, 60).map((t) => {
+                    const cushion = t.cushion_pts
+                    const cushionTone =
+                      cushion == null
+                        ? 'text-mute'
+                        : cushion >= 6
+                          ? 'text-mint'
+                          : cushion > 0
+                            ? 'text-amber-300'
+                            : 'text-coral'
+                    return (
+                      <tr key={`${t.t}-${t.ticker}`} className="hover:bg-white/[0.02]">
+                        <td className="py-2 pr-2 text-mute">{t.date.slice(5)}</td>
+                        <td className="px-2 py-2 font-sans text-slate-200">
+                          <span className="font-semibold text-white">{t.game}</span>{' '}
+                          <span className="text-mute">{t.segment} {t.kind}</span>{' '}
+                          <Badge tone={t.side === 'OVER' || t.side === 'YES' ? 'gold' : undefined}>{t.side}</Badge>
+                        </td>
+                        <td className="px-2 py-2 text-slate-200">
+                          {t.target_label ?? '—'}
+                        </td>
+                        <td className="px-2 py-2" title={t.score_detail ?? undefined}>
+                          {t.actual_label ? (
+                            <span className="inline-flex items-baseline gap-1.5">
+                              <span className="text-white">{t.actual_label}</span>
+                              {cushion != null && (
+                                <span className={clsx('text-[11px] font-semibold', cushionTone)}>
+                                  ({cushion > 0 ? `+${cushion.toFixed(1)}` : cushion.toFixed(1)})
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="text-mute">—</span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 text-right text-slate-300">
+                          {t.contracts.toFixed(0)}× @ {t.entry_px.toFixed(0)}¢
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          {t.exited && t.exit_px != null ? (
+                            <span className={t.watch_delta >= 0 ? 'text-mint' : 'text-coral'}>
+                              Sold {t.exit_px.toFixed(0)}¢ ({fmtMoney(t.watch_delta)})
+                            </span>
+                          ) : (
+                            <span className={t.won_held ? 'text-mint' : 'text-coral'}>{t.won_held ? 'WIN' : 'LOSS'}</span>
+                          )}
+                        </td>
+                        <td className={clsx('px-2 py-2 text-right font-semibold', t.actual_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+                          {fmtMoney(t.actual_pnl)}
+                        </td>
+                        <td className={clsx('pl-2 py-2 text-right', t.held_pnl >= 0 ? 'text-mint' : 'text-coral')}>
+                          {fmtMoney(t.held_pnl)}
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

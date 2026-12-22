@@ -7,12 +7,16 @@ falling back cleanly to the local database for paper mode or offline tests.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
+
+import httpx
 
 from ..db import DB
 from ..kalshi.client import KalshiClient
@@ -22,10 +26,14 @@ log = logging.getLogger(__name__)
 EASTERN = ZoneInfo("America/New_York")
 PACIFIC = ZoneInfo("America/Los_Angeles")
 POST_WS_CUTOFF = "2026-12-18T01:35:00"
+ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+ESPN_ABBR_FIX = {"GS": "GSW", "NY": "NYK", "SA": "SAS", "NO": "NOP", "UTAH": "UTA", "WSH": "WAS"}
 
 # Simple in-memory cache: (days, min_cents, max_cents, only_post_ws) -> (mono_ts, payload)
 _CACHE: dict[tuple[int, int, int, bool], tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_S = 60.0
+# ESPN scoreboard cache by YYYYMMDD -> (mono_ts, all_final, {game_code: score_dict})
+_ESPN_SCORE_CACHE: dict[str, tuple[float, bool, dict[str, dict[str, Any]]]] = {}
 
 
 def classify_nba_ticker(tk: str) -> Optional[tuple[str, str, str]]:
@@ -45,6 +53,200 @@ def classify_nba_ticker(tk: str) -> Optional[tuple[str, str, str]]:
     if "4QSPREAD" in pref: return "Q4", "spread", gc
     if "SPREAD" in pref: return "FG", "spread", gc
     return "FG", "total", gc
+
+
+def parse_ticker_target(tk: str, kind: str) -> tuple[Optional[str], Optional[float], Optional[str]]:
+    """Parse (date_ymd, strike, team) from a Kalshi NBA ticker.
+
+    Kalshi NBA ticker suffixes encode the minimum integer needed for YES to win
+    (i.e. `floor_strike = N - 0.5`):
+        KXNBATOTAL-26DEC21DENLAC-222     -> ("20261221", 221.5, None)  # >= 222 wins Over
+        KXNBA2QTOTAL-26DEC21DENLAC-48    -> ("20261221", 47.5, None)   # >= 48 wins Over
+        KXNBASPREAD-26DEC21DENLAC-DEN24  -> ("20261221", 23.5, "DEN")  # DEN by >= 24 wins YES
+        KXNBA4QSPREAD-26DEC21DENLAC-LAC2 -> ("20261221", 1.5, "LAC")   # LAC by >= 2 wins YES
+    """
+    parts = tk.split("-")
+    date_ymd: Optional[str] = None
+    if len(parts) >= 2 and len(parts[1]) >= 7:
+        try:
+            date_ymd = datetime.strptime(parts[1][:7].upper(), "%y%b%d").strftime("%Y%m%d")
+        except ValueError:
+            date_ymd = None
+    if len(parts) < 3:
+        return date_ymd, None, None
+    suffix = parts[2].upper()
+    if kind == "total":
+        m = re.match(r"^(\d+(?:\.\d+)?)$", suffix)
+        if not m:
+            return date_ymd, None, None
+        val = float(m.group(1))
+        return date_ymd, (val - 0.5 if val.is_integer() else val), None
+    m = re.match(r"^([A-Z]{2,4})(\d+(?:\.\d+)?)$", suffix)
+    if not m:
+        return date_ymd, None, None
+    team = ESPN_ABBR_FIX.get(m.group(1), m.group(1))
+    val = float(m.group(2))
+    return date_ymd, (val - 0.5 if val.is_integer() else val), team
+
+
+async def _fetch_espn_scores_for_dates(dates_ymd: set[str]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Fetch final/quarter scores from ESPN's public NBA scoreboard for each unique date (cached)."""
+    if not dates_ymd:
+        return {}
+    now_m = time.monotonic()
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    to_fetch: list[str] = []
+    for ymd in sorted(dates_ymd):
+        hit = _ESPN_SCORE_CACHE.get(ymd)
+        if hit is not None and (hit[1] or now_m - hit[0] < 60.0):
+            for gc, sc in hit[2].items():
+                out[(ymd, gc)] = sc
+        else:
+            to_fetch.append(ymd)
+    if not to_fetch:
+        return out
+
+    async def _one(client: httpx.AsyncClient, ymd: str) -> tuple[str, bool, dict[str, dict[str, Any]]]:
+        try:
+            resp = await client.get(ESPN_SCOREBOARD_URL, params={"dates": ymd}, timeout=8.0)
+            resp.raise_for_status()
+            events = resp.json().get("events") or []
+        except Exception as exc:
+            log.info("analytics: ESPN scoreboard fetch failed for %s (%s)", ymd, exc)
+            return ymd, False, {}
+        games: dict[str, dict[str, Any]] = {}
+        all_final = bool(events)
+        for ev in events:
+            comps = (ev.get("competitions") or [{}])[0].get("competitors") or []
+            away = next((c for c in comps if c.get("homeAway") == "away"), None)
+            home = next((c for c in comps if c.get("homeAway") == "home"), None)
+            if not away or not home:
+                continue
+            a_raw = str((away.get("team") or {}).get("abbreviation") or "").upper()
+            h_raw = str((home.get("team") or {}).get("abbreviation") or "").upper()
+            a_abbr = ESPN_ABBR_FIX.get(a_raw, a_raw)
+            h_abbr = ESPN_ABBR_FIX.get(h_raw, h_raw)
+            state = str(((ev.get("status") or {}).get("type") or {}).get("state") or "")
+            is_final = state == "post"
+            if not is_final:
+                all_final = False
+            try:
+                a_score = int(float(away.get("score") or 0))
+                h_score = int(float(home.get("score") or 0))
+                a_q = [int(float(x.get("value") or 0)) for x in (away.get("linescores") or [])]
+                h_q = [int(float(x.get("value") or 0)) for x in (home.get("linescores") or [])]
+            except (TypeError, ValueError):
+                continue
+            entry = {
+                "away": a_abbr,
+                "home": h_abbr,
+                "away_score": a_score,
+                "home_score": h_score,
+                "away_q": a_q,
+                "home_q": h_q,
+                "final": is_final,
+            }
+            games[f"{a_abbr}{h_abbr}"] = entry
+            games[f"{h_abbr}{a_abbr}"] = entry
+        return ymd, all_final, games
+
+    async with httpx.AsyncClient() as client:
+        results = await asyncio.gather(*(_one(client, ymd) for ymd in to_fetch))
+    for ymd, all_final, games in results:
+        if games:
+            _ESPN_SCORE_CACHE[ymd] = (now_m, all_final, games)
+            for gc, sc in games.items():
+                out[(ymd, gc)] = sc
+    return out
+
+
+def enrich_trades_with_scores(
+    trades: list[dict[str, Any]],
+    score_map: dict[tuple[str, str], dict[str, Any]],
+) -> None:
+    """Attach target_label, actual_label, score_detail, and cushion_pts to each trade in place."""
+    for r in trades:
+        tk = str(r.get("tk") or "")
+        seg = str(r.get("seg") or "FG")
+        kind = str(r.get("kind") or "total")
+        side = str(r.get("side") or "no")
+        gc = str(r.get("game") or "").upper()
+        ymd, strike, team = parse_ticker_target(tk, kind)
+        if strike is None and r.get("strike") is not None:
+            try:
+                strike = float(r["strike"])
+            except (TypeError, ValueError):
+                strike = None
+        if ymd is None:
+            ymd = _slate_date_label(str(r.get("t") or "")).replace("-", "")
+
+        sc = score_map.get((ymd, gc)) if ymd else None
+        # Derive both teams for readable Spread NO targets (e.g. NO on DEN -24.5 == LAC +24.5)
+        other_team: Optional[str] = None
+        if kind == "spread" and team:
+            if sc is not None:
+                other_team = sc["home"] if team == sc["away"] else sc["away"]
+            elif len(gc) == 6:
+                other_team = gc[3:] if team == gc[:3] else (gc[:3] if team == gc[3:] else None)
+
+        target_label: Optional[str] = None
+        if strike is not None:
+            if kind == "total":
+                target_label = f"{'Over' if side == 'yes' else 'Under'} {strike:g}"
+            elif team:
+                if side == "yes":
+                    target_label = f"{team} -{strike:g}"
+                elif other_team:
+                    target_label = f"{other_team} +{strike:g}"
+                else:
+                    target_label = f"{team} <{strike:g}"
+
+        actual_label: Optional[str] = None
+        score_detail: Optional[str] = None
+        cushion_pts: Optional[float] = None
+
+        a_pts = h_pts = None
+        if sc is not None:
+            if seg == "FG":
+                a_pts, h_pts = sc["away_score"], sc["home_score"]
+            elif seg.startswith("Q") and seg[1:].isdigit():
+                q_idx = int(seg[1:]) - 1
+                if 0 <= q_idx < len(sc["away_q"]) and 0 <= q_idx < len(sc["home_q"]):
+                    a_pts, h_pts = sc["away_q"][q_idx], sc["home_q"][q_idx]
+
+        if a_pts is not None and h_pts is not None and sc is not None:
+            score_detail = f"{sc['away']} {a_pts}–{h_pts} {sc['home']}"
+            if kind == "total":
+                tot = a_pts + h_pts
+                actual_label = f"{tot} pts"
+                if strike is not None:
+                    cushion_pts = round((tot - strike) if side == "yes" else (strike - tot), 1)
+            elif kind == "spread" and team:
+                # Ticket team's point differential (positive means `team` won the segment)
+                team_diff = (a_pts - h_pts) if team == sc["away"] else (h_pts - a_pts)
+                if side == "yes":
+                    actual_label = f"{team} {team_diff:+d}"
+                    if strike is not None:
+                        cushion_pts = round(team_diff - strike, 1)
+                else:
+                    opp_diff = -team_diff
+                    lbl_team = other_team or team
+                    actual_label = f"{lbl_team} {opp_diff:+d}" if other_team else f"{team} {team_diff:+d}"
+                    if strike is not None:
+                        cushion_pts = round(strike - team_diff, 1)
+        elif kind == "total" and r.get("final_total") is not None:
+            try:
+                tot = int(round(float(r["final_total"])))
+                actual_label = f"{tot} pts"
+                if strike is not None:
+                    cushion_pts = round((tot - strike) if side == "yes" else (strike - tot), 1)
+            except (TypeError, ValueError):
+                pass
+
+        r["target_label"] = target_label
+        r["actual_label"] = actual_label
+        r["score_detail"] = score_detail
+        r["cushion_pts"] = cushion_pts
 
 
 def _slate_date_label(ts_iso: str) -> str:
@@ -212,6 +414,10 @@ def aggregate_trades(trades: list[dict[str, Any]], *, source: str, days: int) ->
             "segment": r["seg"],
             "kind": r["kind"],
             "side": "OVER" if (r["kind"] == "total" and r["side"] == "yes") else ("UNDER" if r["kind"] == "total" else r["side"].upper()),
+            "target_label": r.get("target_label"),
+            "actual_label": r.get("actual_label"),
+            "score_detail": r.get("score_detail"),
+            "cushion_pts": r.get("cushion_pts"),
             "contracts": round(r["cnt"], 1),
             "entry_px": round(r["entry_px"], 1),
             "exit_px": round(r["exit_px"], 1) if r.get("exit_px") is not None else None,
@@ -221,7 +427,7 @@ def aggregate_trades(trades: list[dict[str, Any]], *, source: str, days: int) ->
             "held_pnl": round(r["held_pnl"], 2),
             "watch_delta": round(r["watch_delta"], 2),
         }
-        for r in reversed(ordered[-60:])
+        for r in reversed(ordered[-100:])
     ]
 
     return {
@@ -417,6 +623,8 @@ def _load_db_nba_trades(
             "held_pnl": held_pnl,
             "watch_delta": (pnl - held_pnl) if exited else 0.0,
             "fees": float(r.get("fees") or 0),
+            "strike": r.get("strike"),
+            "final_total": r.get("final_total"),
         })
     return trades
 
@@ -455,6 +663,14 @@ async def load_analytics_payload(
             log.warning("analytics: Kalshi fetch failed (%s); falling back to DB", exc)
     if not trades and source == "db":
         trades = _load_db_nba_trades(db, cutoff_iso=cutoff_iso, min_cents=min_cents, max_cents=max_cents)
+
+    if trades:
+        dates_ymd: set[str] = set()
+        for r in trades:
+            ymd, _, _ = parse_ticker_target(str(r.get("tk") or ""), str(r.get("kind") or "total"))
+            dates_ymd.add(ymd or _slate_date_label(str(r.get("t") or "")).replace("-", ""))
+        score_map = await _fetch_espn_scores_for_dates({d for d in dates_ymd if len(d) == 8})
+        enrich_trades_with_scores(trades, score_map)
 
     payload = aggregate_trades(trades, source=source, days=days)
     _CACHE[cache_key] = (now_m, payload)
