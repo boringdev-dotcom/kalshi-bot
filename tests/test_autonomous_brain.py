@@ -806,5 +806,71 @@ def test_analytics_aggregation_by_cent_spread_total_over_under():
     assert out["recent_trades"][0]["cushion_pts"] == 13.5
 
 
+def test_phase0_apollo_v4_telemetry_logging_grading_priors_and_export():
+    import gzip
+    from courtside.ml.telemetry import (
+        export_telemetry_jsonl_gz,
+        grade_v4_markets,
+        log_v4_market_snapshots,
+        telemetry_status,
+        update_v4_team_priors,
+    )
+
+    engine = make_engine()
+    g = _game_with_board()
+    g.context["ask_delta_30s"] = {"KXNBATOTAL-BOSNYK-235:under": -1}
+    g.context["players"] = [
+        {"team": "BOS", "name": "Jayson Tatum", "on_court": True, "starter": True, "points": 18, "minutes": 17.5, "fouls": 2, "fga": 12, "tpa": 5, "fta": 4},
+        {"team": "NYK", "name": "Jalen Brunson", "on_court": True, "starter": True, "points": 16, "minutes": 18.0, "fouls": 1, "fga": 11, "tpa": 4, "fta": 3},
+    ]
+
+    # 1. Log live 75-96c markets across game + active quarter
+    n_logged = log_v4_market_snapshots(engine.db, [g])
+    assert n_logged >= 3  # FG 235 under (85c), FG 225 under (76c), Q2 52 over (84c)
+    rows = engine.db.query("SELECT * FROM apollo_v4_markets")
+    by_tk = {r["ticker"]: r for r in rows}
+    assert by_tk["KXNBATOTAL-BOSNYK-235"]["ask"] == 85
+    assert by_tk["KXNBATOTAL-BOSNYK-235"]["ask_delta_30s"] == -1
+    assert "Jayson Tatum" in by_tk["KXNBATOTAL-BOSNYK-235"]["features_json"]
+    assert by_tk["KXNBA2QTOTAL-BOSNYK-52"]["side"] == "over"
+
+    # 2. Grade Q2 when Q2 finishes (period moves to 3, Q2 score 26+26=52 < 52.5 -> Over LOST by -0.5)
+    g.period = 3
+    g.home.quarters = [28, 26, 20]
+    g.away.quarters = [24, 26, 18]
+    n_graded_q2 = grade_v4_markets(engine.db, {g.id: g})
+    assert n_graded_q2 == 1
+    q2_row = engine.db.one("SELECT * FROM apollo_v4_markets WHERE ticker=?", ["KXNBA2QTOTAL-BOSNYK-52"])
+    assert q2_row["outcome_won"] == 0 and q2_row["cushion_pts"] == -0.5
+
+    # 3. Grade FG + update shadow team priors when game finishes (total 220 < 235.5 -> Under WON by +15.5)
+    g.state = "final"
+    g.period = 4
+    g.home.score = 112
+    g.away.score = 108
+    g.home.quarters = [28, 26, 28, 30]
+    g.away.quarters = [24, 26, 28, 30]
+    n_graded_fg = grade_v4_markets(engine.db, {g.id: g})
+    assert n_graded_fg == 2
+    fg_row = engine.db.one("SELECT * FROM apollo_v4_markets WHERE ticker=?", ["KXNBATOTAL-BOSNYK-235"])
+    assert fg_row["outcome_won"] == 1 and fg_row["cushion_pts"] == 15.5
+
+    priors = update_v4_team_priors(engine.db, g)
+    assert "BOS" in priors and "NYK" in priors and priors["BOS"]["games"] == 1.0
+    # Idempotent: calling twice for the same game must not double-count!
+    priors2 = update_v4_team_priors(engine.db, g)
+    assert priors2["BOS"]["games"] == 1.0
+
+    # 4. Status + gzipped JSONL export
+    st = telemetry_status(engine.db)
+    assert st["apollo_v4_markets"]["total_rows"] == n_logged
+    assert st["apollo_v4_markets"]["graded_rows"] == n_logged
+    assert st["shadow_team_priors"]["teams"] == 2
+    blob = export_telemetry_jsonl_gz(engine.db, table="apollo_v4_markets", days=7)
+    lines = [l for l in gzip.decompress(blob).decode().splitlines() if l.strip()]
+    assert len(lines) == n_logged
+
+
+
 
 

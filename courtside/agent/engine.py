@@ -145,6 +145,7 @@ class Engine:
         self._last_state_sig = ""
         self._last_equity_at = 0.0
         self._last_kalshi_snap = -1e9
+        self._last_v4_snap = -1e9
         self._limit_noted = ""
         self._void_orphans()
 
@@ -236,6 +237,8 @@ class Engine:
             self._snapshot_equity()
         if now - self._last_kalshi_snap >= 30.0:
             self._log_kalshi_snapshots(now)
+        if now - self._last_v4_snap >= 45.0:
+            self._log_v4_telemetry(now)
 
     def _record_timeline(self, game: Game) -> None:
         if game.state == "pre":
@@ -746,6 +749,15 @@ class Engine:
             except Exception:
                 pass
 
+    def _log_v4_telemetry(self, now: float) -> None:
+        """Phase 0 passive Apollo v4 market logger (45s cadence, zero impact on live trading)."""
+        self._last_v4_snap = now
+        try:
+            from ..ml.telemetry import log_v4_market_snapshots
+            log_v4_market_snapshots(self.db, self.games)
+        except Exception as exc:
+            log.debug("apollo_v4_markets telemetry failed: %s", exc)
+
     async def _sell(
         self, row: dict[str, Any], rung: Optional[Rung], limit: Optional[int], *, urgent_exit: bool = False
     ) -> tuple[float, float, float]:
@@ -1091,6 +1103,11 @@ class Engine:
                         "UPDATE favs_log SET outcome=?, final_value=?, graded_at=? WHERE id=?",
                         ["won" if won else "lost", value, now_iso(), row["id"]],
                     )
+            try:
+                from ..ml.telemetry import grade_v4_markets
+                grade_v4_markets(self.db, self.by_id)
+            except Exception as exc:
+                log.debug("apollo_v4_markets grading failed: %s", exc)
         finals = [g.id for g in self.games if g.state == "final"]
         for gid in finals:
             self._cooldown.discard(gid)
@@ -1114,6 +1131,11 @@ class Engine:
             })
             self._archived.add(g.id)
             log.info("archived %s: %d plays", g.label, len(g.plays))
+            try:
+                from ..ml.telemetry import update_v4_team_priors
+                update_v4_team_priors(self.db, g)
+            except Exception as exc:
+                log.debug("apollo_v4 shadow team priors update failed: %s", exc)
 
     def archived_game(self, query: str) -> Optional[dict[str, Any]]:
         """The most recent archived game whose label or game id matches, e.g. 'MEM' or 'GSW @ MEM'."""
@@ -1987,14 +2009,24 @@ class Engine:
                 st.ml_read = ml_read
                 if ml_read is not None:
                     st.ml_streak = (st.ml_streak + 1) if ml_read["recommend_sell"] else 0
-                    if now - st.last_snap_at >= 30.0:
+                    snap_cadence = 15.0 if ml_read.get("zone") in ("CAUTION", "DANGER") else 30.0
+                    if now - st.last_snap_at >= snap_cadence:
                         st.last_snap_at = now
+                        ctx_w = game.context or {}
+                        b_d30 = (ctx_w.get("bid_delta_30s") or {}).get(f"{row['ticker']}:{row['side']}")
+                        stale_w = 1 if float(ctx_w.get("feed_stale_until") or 0.0) > time.time() else 0
                         self.db.insert("watch_snapshots", {
                             "ts": now_iso(), "position_id": row["id"], "game_id": game.id,
                             "ticker": row["ticker"], "side": row["side"], "bid": bid,
                             "ask": rung.ask(row["side"]), "p_model": round(p_now, 4),
                             "ml_p_loss": ml_read["p_loss"], "ml_burst_prob": ml_read["burst_prob"],
                             "action": "sell_signal" if ml_read["recommend_sell"] else ("wake" if ml_read["wake_claude"] else "hold"),
+                            "bid_delta_30s": int(b_d30) if b_d30 is not None else None,
+                            "period": game.period,
+                            "clock_seconds": round(float(game.clock_seconds), 1),
+                            "score_total": game.total,
+                            "margin": game.home.score - game.away.score,
+                            "feed_stale": stale_w,
                         })
                     if ml_read["wake_claude"]:
                         top_d = "; ".join(d["text"] for d in ml_read.get("drivers") or [])

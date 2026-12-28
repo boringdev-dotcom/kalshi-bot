@@ -29,6 +29,7 @@ from ..domain import SEGMENTS, rung_dict
 from ..events import Hub
 from ..kalshi.client import KalshiError
 from ..ml.record_benchmark import load_benchmarks_payload
+from ..ml.telemetry import export_telemetry_jsonl_gz, telemetry_status
 from ..soccer.desk import SoccerDesk, SoccerTradeError
 
 log = logging.getLogger(__name__)
@@ -375,6 +376,24 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
     async def get_analytics(days: int = 7, post_ws: bool = False) -> dict[str, Any]:
         """Live NBA trade analytics by entry cent, Spread/Total, Over/Under, Quarter/FG, and Watch exits."""
         return await load_analytics_payload(engine.kalshi, db, days=days, post_ws_only=post_ws)
+
+    @app.get("/api/ml/v4-telemetry")
+    async def get_v4_telemetry_status() -> dict[str, Any]:
+        """Phase 0 Apollo v4 passive telemetry counts and SQLite disk footprint."""
+        return telemetry_status(db, cfg.db_path)
+
+    @app.get("/api/ml/v4-telemetry/export")
+    async def export_v4_telemetry(table: str = "apollo_v4_markets", days: int = 30) -> Response:
+        """Download gzipped JSONL of passive Apollo v4 training data directly from SQLite."""
+        try:
+            blob = export_telemetry_jsonl_gz(db, table=table, days=days)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return Response(
+            content=blob,
+            media_type="application/gzip",
+            headers={"Content-Disposition": f'attachment; filename="{table}_{days}d.jsonl.gz"'},
+        )
 
     @app.post("/api/sim/train")
     async def sim_train(body: TrainBody) -> dict[str, Any]:
