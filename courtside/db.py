@@ -286,46 +286,6 @@ CREATE TABLE IF NOT EXISTS kalshi_snapshots (
   best_under_vol REAL
 );
 CREATE INDEX IF NOT EXISTS idx_kalshi_snap_game ON kalshi_snapshots(game_id, ts);
-
--- Phase 0 Apollo v4 passive telemetry: all liquid 75-96c live Kalshi market sides + outcomes.
-CREATE TABLE IF NOT EXISTS apollo_v4_markets (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  ts TEXT NOT NULL,
-  game_id TEXT NOT NULL,
-  game_label TEXT NOT NULL,
-  ticker TEXT NOT NULL,
-  segment TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  team TEXT,
-  side TEXT NOT NULL,
-  strike REAL NOT NULL,
-  period INTEGER,
-  clock_seconds REAL,
-  score_total INTEGER,
-  margin INTEGER,
-  q_points INTEGER,
-  q_margin INTEGER,
-  ask INTEGER NOT NULL,
-  bid INTEGER NOT NULL,
-  spread INTEGER NOT NULL,
-  volume REAL NOT NULL DEFAULT 0,
-  ask_delta_30s INTEGER,
-  bid_delta_30s INTEGER,
-  kalshi_implied REAL,
-  sharp_line REAL,
-  apollo_p_win REAL NOT NULL,
-  net_ev_cents REAL NOT NULL,
-  burst_prob REAL,
-  p_ot REAL,
-  feed_stale INTEGER NOT NULL DEFAULT 0,
-  features_json TEXT NOT NULL DEFAULT '{}',
-  outcome_won INTEGER,
-  final_value REAL,
-  cushion_pts REAL,
-  graded_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_v4_markets_game_grade ON apollo_v4_markets(game_id, outcome_won);
-CREATE INDEX IF NOT EXISTS idx_v4_markets_ts ON apollo_v4_markets(ts);
 """
 
 # Columns added after a database may already exist: (table, column, definition).
@@ -340,12 +300,6 @@ MIGRATIONS = [
     ("arms", "sum_edge", "REAL NOT NULL DEFAULT 0"),
     ("arms", "sim_edge_n", "INTEGER NOT NULL DEFAULT 0"),
     ("arms", "sim_sum_edge", "REAL NOT NULL DEFAULT 0"),
-    ("watch_snapshots", "bid_delta_30s", "INTEGER"),
-    ("watch_snapshots", "period", "INTEGER"),
-    ("watch_snapshots", "clock_seconds", "REAL"),
-    ("watch_snapshots", "score_total", "INTEGER"),
-    ("watch_snapshots", "margin", "INTEGER"),
-    ("watch_snapshots", "feed_stale", "INTEGER"),
 ]
 
 JSON_COLUMNS = {"context", "memory_ids", "data", "tags", "tools", "plays", "by_quarter"}
