@@ -294,15 +294,17 @@ def parse_espn(data: dict[str, Any], fix_abbr: dict[str, str]) -> Snapshot:
         period = int((play.get("period") or {}).get("number") or 0)
         clock = _clock(((play.get("clock") or {}).get("displayValue")) or "0")
         team = team_ids.get(str((play.get("team") or {}).get("id")))
-        parts = [str((x.get("athlete") or {}).get("id")) for x in play.get("participants") or []]
+        parts = [str((x.get("athlete") or {}).get("id")) for x in (play.get("participants") or []) if (x.get("athlete") or {}).get("id")]
+        sub_team = None
         if kind == "Substitution" and len(parts) >= 2:
             entering, leaving = by_id.get(parts[0]), by_id.get(parts[1])
+            sub_team = entering.team if entering else (leaving.team if leaving else team)
             if entering and leaving:
                 on.setdefault(entering.team, set()).discard(leaving.id)
                 on[entering.team].add(entering.id)
         elif "Foul" in kind and team and not any(x in kind.lower() for x in FOUL_EXCLUDE):
             snap.fouls.append((team, period, clock))
-        snap.plays.append({
+        play_rec: dict[str, Any] = {
             "period": period,
             "clock": ((play.get("clock") or {}).get("displayValue")) or "",
             "team": team,
@@ -313,7 +315,14 @@ def parse_espn(data: dict[str, Any], fix_abbr: dict[str, str]) -> Snapshot:
             "kind": kind,
             "shooting": bool(play.get("shootingPlay")),
             "pts_att": int(play["pointsAttempted"]) if play.get("pointsAttempted") is not None else None,
-        })
+        }
+        if kind == "Substitution" and len(parts) >= 2:
+            play_rec["in"] = parts[0]
+            play_rec["out"] = parts[1]
+            play_rec["st"] = sub_team or team
+        elif "foul" in kind.lower() and parts:
+            play_rec["pid"] = parts[0]
+        snap.plays.append(play_rec)
         if play.get("scoringPlay") and team:
             snap.scoring.append((elapsed_at(period, clock), team, int(play.get("scoreValue") or 0)))
         if "ejected" in text.lower() and parts and parts[0] in by_id:

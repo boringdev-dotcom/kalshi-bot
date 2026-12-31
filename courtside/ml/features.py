@@ -485,9 +485,10 @@ def _live_play_to_compact(p: dict[str, Any]) -> dict[str, Any]:
         ("makes" in text or "misses" in text or "shot" in text or "layup" in text or "dunk" in text or "jumper" in text or "free throw" in text)
         and "turnover" not in text
     )
-    is_foul = "foul" in text or "foul" in kind
-    counts_tf = is_foul and bool(p.get("team")) and not any(x in text or x in kind for x in FOUL_EXCLUDE)
-    return {
+    is_foul = "foul" in kind or "foul" in text
+    counts_tf = is_foul and bool(p.get("team")) and not any(x in kind or x in text for x in FOUL_EXCLUDE)
+    is_sub = kind == "substitution" or "enters the game" in text
+    rec: dict[str, Any] = {
         "p": int(p.get("period") or 1),
         "c": round(_clock(str(p.get("clock") or "0:00")), 1),
         "t": p.get("team"),
@@ -498,15 +499,22 @@ def _live_play_to_compact(p: dict[str, Any]) -> dict[str, Any]:
         "sc": int(is_scoring),
         "th": int(is_three),
         "ft": int(is_ft),
-        "to": int("turnover" in text or "shot clock" in text),
+        "to": int("turnover" in kind or "turnover" in text or "shot clock" in kind or "shot clock" in text),
         "fl": int(is_foul),
         "tf": int(counts_tf),
-        "or": int("offensive rebound" in text),
-        "dr": int("defensive rebound" in text),
-        "sb": int("enters the game" in text or kind == "substitution"),
-        "tm": int("timeout" in text or "timeout" in kind),
+        "or": int("offensive rebound" in kind or "offensive rebound" in text),
+        "dr": int("defensive rebound" in kind or "defensive rebound" in text),
+        "sb": int(is_sub),
+        "tm": int("timeout" in kind or "timeout" in text),
         "ej": int("ejected" in text),
     }
+    if p.get("in") and p.get("out"):
+        rec["in"] = str(p["in"])
+        rec["out"] = str(p["out"])
+        rec["st"] = p.get("st") or p.get("team")
+    if p.get("pid"):
+        rec["pid"] = str(p["pid"])
+    return rec
 
 
 def _encode_seq_row(play: dict[str, Any], home_abbr: str, prev_elapsed: float) -> tuple[np.ndarray, float]:

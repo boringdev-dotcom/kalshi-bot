@@ -305,3 +305,76 @@ def test_calibration_validation_splits_strictly_by_disjoint_games():
     out = _fit_family(p_va, y_va, g_va, p_va, y_va, "q_spread")
     assert 0.40 <= out["a"] <= 1.40
 
+
+def test_live_parse_espn_matches_historical_collect_for_subs_and_orebs():
+    from courtside.feeds.patterns import parse_espn
+    from courtside.ml.collect import _compact_plays_and_starters
+    from courtside.ml.features import _live_play_to_compact, summarize_finished_live_game
+
+    # Minimal ESPN summary JSON with a Substitution, Foul, and kind-only Offensive Rebound
+    summary = {
+        "boxscore": {
+            "teams": [
+                {"team": {"id": "1", "abbreviation": "BOS"}},
+                {"team": {"id": "2", "abbreviation": "NYK"}},
+            ],
+            "players": [
+                {
+                    "team": {"abbreviation": "BOS"},
+                    "statistics": [{
+                        "names": ["MIN", "PTS", "FG", "3PT", "FT", "PF", "+/-"],
+                        "athletes": [
+                            {"starter": True, "athlete": {"id": "101", "displayName": "Star One"}, "stats": ["30", "20", "8-15", "2-5", "2-2", "2", "+5"]},
+                            {"starter": False, "athlete": {"id": "106", "displayName": "Bench Six"}, "stats": ["18", "8", "3-6", "1-2", "1-1", "1", "+2"]},
+                        ],
+                    }],
+                },
+                {
+                    "team": {"abbreviation": "NYK"},
+                    "statistics": [{
+                        "names": ["MIN", "PTS", "FG", "3PT", "FT", "PF", "+/-"],
+                        "athletes": [
+                            {"starter": True, "athlete": {"id": "201", "displayName": "Away One"}, "stats": ["36", "24", "9-18", "3-7", "3-4", "3", "-5"]},
+                        ],
+                    }],
+                },
+            ],
+        },
+        "plays": [
+            {"type": {"text": "Jump Shot"}, "text": "Star One misses 2-pt", "period": {"number": 1}, "clock": {"displayValue": "11:30"}, "team": {"id": "1"}, "awayScore": 0, "homeScore": 0, "shootingPlay": True, "scoringPlay": False, "scoreValue": 0, "pointsAttempted": 2},
+            {"type": {"text": "Offensive Rebound"}, "text": "BOS Team Rebound", "period": {"number": 1}, "clock": {"displayValue": "11:28"}, "team": {"id": "1"}, "awayScore": 0, "homeScore": 0},
+            {"type": {"text": "Substitution"}, "text": "Bench Six enters the game for Star One", "period": {"number": 1}, "clock": {"displayValue": "6:00"}, "team": {"id": "1"}, "awayScore": 10, "homeScore": 12, "participants": [{"athlete": {"id": "106"}}, {"athlete": {"id": "101"}}]},
+            {"type": {"text": "Personal Foul"}, "text": "Away One personal foul", "period": {"number": 1}, "clock": {"displayValue": "5:30"}, "team": {"id": "2"}, "awayScore": 10, "homeScore": 12, "participants": [{"athlete": {"id": "201"}}]},
+            {"type": {"text": "Jump Shot"}, "text": "Bench Six makes 2-pt", "period": {"number": 4}, "clock": {"displayValue": "0:30"}, "team": {"id": "1"}, "awayScore": 100, "homeScore": 108, "shootingPlay": True, "scoringPlay": True, "scoreValue": 2, "pointsAttempted": 2},
+        ],
+    }
+
+    _, hist_plays = _compact_plays_and_starters(summary, "BOS", "NYK")
+    live_snap = parse_espn(summary, {})
+    live_plays = [_live_play_to_compact(p) for p in live_snap.plays]
+
+    assert len(live_plays) == len(hist_plays)
+    # Offensive rebound detected via `kind` even when `text` says "BOS Team Rebound"!
+    assert live_plays[1]["or"] == 1 and hist_plays[1]["or"] == 1
+    # Substitution carries exact entering/leaving player IDs & team!
+    assert live_plays[2]["sb"] == 1 and live_plays[2]["in"] == "106" and live_plays[2]["out"] == "101" and live_plays[2]["st"] == "BOS"
+    # Foul carries exact player ID!
+    assert live_plays[3]["fl"] == 1 and live_plays[3]["pid"] == "201"
+
+    # summarize_finished_live_game credits BOTH starter 101 AND bench player 106 (not 48 min to starter!)
+    g = Game(
+        id="nba-parity-1",
+        home=Team(abbr="BOS", name="Celtics", score=108, quarters=[28, 26, 27, 27]),
+        away=Team(abbr="NYK", name="Knicks", score=100, quarters=[24, 26, 25, 25]),
+        state="final", period=4, clock="0:00", clock_seconds=0.0,
+        start_time="2026-12-30T23:00:00Z", simulated=False,
+        plays=live_snap.plays,
+        context={"players": [{"id": p.id, "team": p.team, "starter": p.starter} for p in live_snap.players]},
+    )
+    out_sum = summarize_finished_live_game(g)
+    assert out_sum is not None
+    assert "101" in out_sum["player_stints"] and "106" in out_sum["player_stints"]
+    assert out_sum["player_stints"]["101"]["secs"] < 500.0  # sat at 6:00 Q1!
+    assert out_sum["player_stints"]["106"]["secs"] > 1000.0  # played after subbing in!
+
+
