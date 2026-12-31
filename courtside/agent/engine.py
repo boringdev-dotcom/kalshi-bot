@@ -75,7 +75,10 @@ BRAIN_STACKED_COOLDOWN_S = 180.0 # calmer scan cadence when already holding >=2 
 BRAIN_ROUTINE_SCAN_S = 240.0     # routine Brain re-scan interval during live play
 BRAIN_SCORE_TRIGGER_PTS = 10     # score change that triggers a fresh Brain look after cooldown
 TICKER_EXIT_COOLDOWN_S = 300.0   # cooldown before re-entering the exact same ticker after Watch sells it
-MAX_GAME_LOSS_DOLLARS = 18.0     # per-game realized loss stop so one wild game cannot wipe out a slate
+MAX_GAME_BUDGET_DOLLARS = 25.0   # combined per-game risk cap: realized losses + open exposure + new bet
+MAX_ENTRY_QUOTE_DRIFT_CENTS = 1  # abort buy if live ask moved >1c from the quote the Brain analyzed
+MIN_ENTRY_NET_EV_CENTS = 0.5     # deterministic post-fee net EV floor at final executable quote
+WATCH_MIN_EXIT_BID_CENTS = 35    # never panic-sell an autonomous Watch exit below 35c
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "trading_mode": "paper",
@@ -747,16 +750,26 @@ class Engine:
                 pass
 
     async def _sell(
-        self, row: dict[str, Any], rung: Optional[Rung], limit: Optional[int], *, urgent_exit: bool = False
+        self,
+        row: dict[str, Any],
+        rung: Optional[Rung],
+        limit: Optional[int],
+        *,
+        urgent_exit: bool = False,
+        min_floor: Optional[int] = None,
     ) -> tuple[float, float, float]:
         """Returns (contracts sold, average price in cents, fees). Live sales walk down the bids to
         `sell_floor`; on thin/collapsing Watch/risk exits (`urgent_exit=True`, no explicit limit) if
-        bids evaporate mid-flight, steps down once to a wider protective floor (`-30%`, never below 5c)."""
+        bids evaporate mid-flight, steps down once to a wider protective floor (respecting `min_floor`)."""
         bid = rung.bid(row["side"]) if rung else None
         if bid is None:
             raise TradeError("No bid to sell into right now.")
+        if min_floor is not None and bid < min_floor:
+            raise TradeError(f"Live bid {bid}c is below the {min_floor}c Watch exit floor; holding.")
         if row["mode"] == "live":
             floor = limit if limit is not None else sell_floor(bid)
+            if min_floor is not None:
+                floor = max(floor, min_floor)
             try:
                 fill = await self.kalshi.fill_order(row["ticker"], row["side"], "sell", row["contracts"], floor)
             except KalshiError as exc:
@@ -767,7 +780,8 @@ class Engine:
             rem = float(row["contracts"]) - filled
             # Thin-book Watch rescue: only on automated risk/stop exits (or 0-fill), never double-fill manual partials.
             if limit is None and (urgent_exit or filled <= 0) and rem > DUST and bid >= 12:
-                rescue_floor = max(5, min(floor - 3, int(round(bid * 0.70))))
+                rescue_base = min_floor if min_floor is not None else 5
+                rescue_floor = max(rescue_base, min(floor - 3, int(round(bid * 0.70))))
                 if rescue_floor < floor:
                     try:
                         fill2 = await self.kalshi.fill_order(row["ticker"], row["side"], "sell", rem, rescue_floor)
@@ -875,13 +889,22 @@ class Engine:
             )
         return position
 
-    async def close_position(self, position_id: int, reason: str = "manual", limit: Optional[int] = None) -> dict[str, Any]:
+    async def close_position(
+        self,
+        position_id: int,
+        reason: str = "manual",
+        limit: Optional[int] = None,
+        *,
+        min_floor: Optional[int] = None,
+    ) -> dict[str, Any]:
         row = self.db.one("SELECT * FROM positions WHERE id=? AND status='open'", [position_id])
         if row is None:
             raise TradeError("That position is not open.")
         game = self.by_id.get(row["game_id"])
         rung = game.rung(row["ticker"]) if game else None
-        filled, price, fees = await self._sell(row, rung, limit, urgent_exit=reason in ("risk_exit", "stop_loss"))
+        filled, price, fees = await self._sell(
+            row, rung, limit, urgent_exit=reason in ("risk_exit", "stop_loss"), min_floor=min_floor
+        )
         keep = round(row["contracts"] - filled, 2)
         if keep > DUST:
             row = self._split(row, filled)  # partly sold: the rest stays open (and watched, if it was)
@@ -1272,6 +1295,16 @@ class Engine:
         )
         return float((row or {}).get("total") or 0.0)
 
+    def _game_budget_remaining(self, game_id: str) -> float:
+        """Remaining per-game risk budget after realized losses + open exposure (gains don't expand cap)."""
+        realized_loss = max(0.0, -self._game_realized_pnl(game_id))
+        open_cost = sum(
+            float(r["cost"])
+            for r in self.open_rows()
+            if r["game_id"] == game_id and r.get("strategy_id") == "autonomous_brain"
+        )
+        return max(0.0, round(MAX_GAME_BUDGET_DOLLARS - realized_loss - open_cost, 2))
+
     async def _scan_entries(self) -> None:
         open_all = self.open_rows()
         held_buckets = {(r["game_id"], r["segment"]) for r in open_all}
@@ -1294,7 +1327,7 @@ class Engine:
                         continue
                     if float((game.context or {}).get("feed_stale_until") or 0.0) > time.time():
                         continue
-                    if self._game_realized_pnl(game.id) <= -MAX_GAME_LOSS_DOLLARS:
+                    if self._game_budget_remaining(game.id) < 1.0:
                         continue
                     block = self._limit_block(1.0)
                     if block is not None:
@@ -1564,15 +1597,18 @@ class Engine:
                     ),
                 )
                 return
-            # Safety rail: never duplicate the exact same open ticker, never stack correlated
-            # rungs in the same (segment, kind) bucket, and honor per-game loss stop.
-            if self._game_realized_pnl(game.id) <= -MAX_GAME_LOSS_DOLLARS:
+            # Safety rail: combined per-game risk budget (realized loss + open exposure + new bet <= $25),
+            # never duplicate the exact same open ticker, and never stack correlated rungs in the same (segment, kind).
+            remaining_game_budget = self._game_budget_remaining(game.id)
+            if remaining_game_budget < 1.0:
+                committed = MAX_GAME_BUDGET_DOLLARS - remaining_game_budget
                 self._skip(
                     game,
                     Skip(
                         "game_loss_stop",
-                        f"Pass on {game.label}: per-game loss limit reached",
-                        f"Autonomous Brain already lost ${abs(self._game_realized_pnl(game.id)):.2f} on {game.label}; stopping new entries on this game.",
+                        f"Pass on {game.label}: per-game ${MAX_GAME_BUDGET_DOLLARS:g} risk budget reached",
+                        f"Autonomous Brain already has ${committed:.2f} of realized loss + open exposure on {game.label} "
+                        f"(limit ${MAX_GAME_BUDGET_DOLLARS:.2f}); stopping new entries on this game.",
                     ),
                 )
                 return
@@ -1597,7 +1633,7 @@ class Engine:
 
             acct = self.account()
             max_stake = float(self.settings["max_stake_per_trade"])
-            stake = min(max(float(decision.get("stake_dollars") or 0.0), 1.0), max_stake)
+            stake = min(max(float(decision.get("stake_dollars") or 0.0), 1.0), max_stake, remaining_game_budget)
             if self.book != "live":
                 stake = min(stake, float(acct.get("cash") or 0.0))
             if stake < 1.0:
@@ -1610,54 +1646,102 @@ class Engine:
                     self.hub.toast("warn", "Risk limit reached", message)
                 return
 
-            seen_meta = (decision.get("_markets") or {}).get(f"{ticker}:{side}") or {}
-            seen_ask = seen_meta.get("ask_cents") or rung.ask(side)
-            if seen_ask is None:
+            seen_meta = (decision.get("_markets") or {}).get(f"{ticker}:{side}")
+            if not isinstance(seen_meta, dict) or seen_meta.get("ask_cents") is None:
                 return
-            limit_px = int(round(seen_ask))
-            if not (80 <= limit_px <= 95):
+            if seen_meta.get("zone", "SAFE") != "SAFE":
+                return
+            seen_ask = int(round(float(seen_meta["ask_cents"])))
+            if not (80 <= seen_ask <= 95):
                 return
 
-            # Execution integrity check: guard against stale quotes in both paper and live modes
+            # Strict <=1c execution integrity check: abort if Kalshi moved >1c in EITHER direction
+            # while the Brain was deciding (both pricier and cheaper >1c moves signal stale info).
             cur_ask = rung.ask(side)
-            if cur_ask is not None and (cur_ask > 95 or cur_ask < 80 or cur_ask > limit_px + 2 or (limit_px - cur_ask) >= 4):
+            cur_bid = rung.bid(side)
+            if cur_ask is None or not (80 <= cur_ask <= 95) or abs(cur_ask - seen_ask) > MAX_ENTRY_QUOTE_DRIFT_CENTS:
                 self._skip(
                     game,
                     Skip(
                         "live_book_slip",
-                        f"Pass on {game.label}: book moved {limit_px}c -> {cur_ask}c",
-                        f"The Kalshi ask moved from {limit_px}c to {cur_ask}c while the Brain was deciding; skipping stale fill.",
+                        f"Pass on {game.label}: book moved {seen_ask}c -> {cur_ask}c",
+                        f"The Kalshi ask moved from {seen_ask}c to {cur_ask}c (>1c drift) while the Brain was deciding; skipping stale fill.",
                     ),
                 )
                 return
+            if cur_bid is not None and (cur_ask - cur_bid) > 6:
+                self._skip(
+                    game,
+                    Skip(
+                        "wide_spread",
+                        f"Pass on {game.label}: spread widened to {cur_ask - cur_bid}c",
+                        f"The Kalshi bid/ask spread widened to {cur_bid}c/{cur_ask}c while the Brain was deciding; skipping illiquid fill.",
+                    ),
+                )
+                return
+            limit_px = int(round(cur_ask))
 
             # On live orders, also verify the millisecond Kalshi orderbook directly
             if self.settings["trading_mode"] == "live" and not game.simulated:
                 live_bid, live_ask = await self._live_quote(ticker, side)
-                if live_ask is None:
-                    return
-                if live_ask > 95 or live_ask < 80 or live_ask > limit_px + 2 or (limit_px - live_ask) >= 4:
+                if live_ask is None or not (80 <= live_ask <= 95) or abs(live_ask - seen_ask) > MAX_ENTRY_QUOTE_DRIFT_CENTS:
                     self._skip(
                         game,
                         Skip(
                             "live_book_slip",
-                            f"Pass on {game.label}: live book moved {limit_px}c -> {live_ask}c",
-                            f"The live Kalshi orderbook moved from {limit_px}c to {live_ask}c while the Brain was deciding; skipping stale fill.",
+                            f"Pass on {game.label}: live book moved {seen_ask}c -> {live_ask}c",
+                            f"The live Kalshi orderbook moved from {seen_ask}c to {live_ask}c (>1c drift) while the Brain was deciding; skipping stale fill.",
+                        ),
+                    )
+                    return
+                if live_bid is None or (live_ask - live_bid) > 6:
+                    self._skip(
+                        game,
+                        Skip(
+                            "wide_spread",
+                            f"Pass on {game.label}: live spread too wide ({live_bid}c/{live_ask}c)",
+                            f"The live Kalshi bid/ask spread widened to {live_bid}c/{live_ask}c while the Brain was deciding; skipping illiquid fill.",
                         ),
                     )
                     return
                 if side == "under":
                     rung.no_ask = live_ask
-                    if live_bid is not None:
-                        rung.no_bid = live_bid
+                    rung.no_bid = live_bid
                 else:
                     rung.yes_ask = live_ask
-                    if live_bid is not None:
-                        rung.yes_bid = live_bid
+                    rung.yes_bid = live_bid
                 limit_px = live_ask
 
+            # Deterministic pre-submit re-check: verify SAFE zone and positive post-fee EV at final quote.
+            p_win_now = position_p_win(side, rung)
+            fee_c_now = 7.0 * (limit_px / 100.0) * (1.0 - limit_px / 100.0)
+            net_ev_now = p_win_now * 100.0 - limit_px - fee_c_now
+            if p_win_now < 0.80 or net_ev_now < MIN_ENTRY_NET_EV_CENTS:
+                self._skip(
+                    game,
+                    Skip(
+                        "stale_ev",
+                        f"Pass on {game.label}: net EV dropped to {net_ev_now:+.1f}c at {limit_px}c",
+                        f"At the final {limit_px}c quote, Apollo win chance {p_win_now:.1%} leaves {net_ev_now:+.1f}c post-fee EV; skipping.",
+                    ),
+                )
+                return
+            if game.ml_pred is not None:
+                from .brain import Brain
+                zone_now, _ = Brain._assess_zone(game, rung, side, p_win_now)
+                if zone_now != "SAFE":
+                    self._skip(
+                        game,
+                        Skip(
+                            "unsafe_zone",
+                            f"Pass on {game.label}: market shifted to {zone_now}",
+                            f"At execution time {rung.position_label(side)} shifted out of SAFE zone ({zone_now}); skipping.",
+                        ),
+                    )
+                    return
+
             contracts, cost, _ = size_order(stake, limit_px)
-            if contracts <= 0 or self._limit_block(cost) is not None:
+            if contracts <= 0 or cost > remaining_game_budget + 1e-6 or self._limit_block(cost) is not None:
                 return
 
             ctx = {
@@ -1670,8 +1754,10 @@ class Engine:
                 "when": f"Q{game.period} {game.clock}",
                 "total": game.total,
                 "margin": game.margin,
-                "apollo_p_win": seen_meta.get("apollo_p_win"),
-                "net_ev_cents": seen_meta.get("net_ev_cents"),
+                "decision_ask_cents": seen_ask,
+                "final_ask_cents": limit_px,
+                "apollo_p_win": round(p_win_now, 4),
+                "net_ev_cents": round(net_ev_now, 2),
                 "brain_confidence": decision.get("confidence"),
                 "sharp_line": (game.context or {}).get("sharp_line"),
             }
@@ -2190,7 +2276,15 @@ class Engine:
                 elif is_autonomous:
                     verdict = {**verdict, "action": "hold", "concern": "high",
                                "reason": f"{verdict['reason']} (No live bid on Kalshi book right now; holding.)"}
-            # Abort stale-feed sell if good news just happened on court while the Brain was thinking
+            # Abort stale-feed sell if live bid already crashed below the 35c Watch floor OR good news hit the court
+            if verdict["action"] == "sell" and is_autonomous and not game.simulated:
+                if bid is None or bid < WATCH_MIN_EXIT_BID_CENTS:
+                    verdict = {
+                        **verdict,
+                        "action": "hold",
+                        "concern": "high",
+                        "reason": f"{verdict['reason']} (Aborted sell: live bid {bid}c dropped below the {WATCH_MIN_EXIT_BID_CENTS}c Watch floor; holding.)",
+                    }
             if verdict["action"] == "sell" and is_autonomous and not game.simulated:
                 ctx_g = game.context or {}
                 feed_stale = float(ctx_g.get("feed_stale_until") or 0.0) > time.time()
@@ -2270,8 +2364,9 @@ class Engine:
             return  # no answer (the rule covers it), or you switched watching off meanwhile
         label = f"{row['game_label']} {self._label(row)}"
         if verdict["action"] == "sell":
+            watch_floor = WATCH_MIN_EXIT_BID_CENTS if (is_autonomous and not game.simulated) else None
             try:
-                trade = await self.close_position(row["id"], reason="risk_exit")
+                trade = await self.close_position(row["id"], reason="risk_exit", min_floor=watch_floor)
             except TradeError as exc:
                 log.warning("watch: could not sell %s: %s", row["ticker"], exc)
                 return

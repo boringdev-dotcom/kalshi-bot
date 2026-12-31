@@ -806,5 +806,199 @@ def test_analytics_aggregation_by_cent_spread_total_over_under():
     assert out["recent_trades"][0]["cushion_pts"] == 13.5
 
 
+def test_autonomous_scan_enforces_1c_quote_drift_and_post_fee_ev():
+    # 1) Ask moves +2c (84 -> 86) while Brain thinks -> aborted
+    engine = make_engine()
+    g = _game_with_board()
+    engine.games, engine.by_id = [g], {g.id: g}
+    rung = g.quarter_markets["q2"]["total"][0]
+
+    class DriftUp2Brain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            rung.yes_ask = 86
+            rung.yes_bid = 84
+            return {
+                "action": "buy", "ticker": rung.ticker, "side": "over",
+                "stake_dollars": 10.0, "confidence": 0.89, "reasoning": "Drift up 2c.",
+                "_markets": {f"{rung.ticker}:over": {"ask_cents": 84, "apollo_p_win": 0.89, "net_ev_cents": 4.0, "zone": "SAFE"}},
+                "_memory_ids": [], "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = DriftUp2Brain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert engine.positions_api() == []
+
+    # 2) Ask drops -2c (84 -> 82) while Brain thinks -> ALSO aborted (adverse selection)
+    rung.yes_ask, rung.yes_bid = 84, 82
+
+    class DriftDown2Brain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            rung.yes_ask = 82
+            rung.yes_bid = 80
+            return {
+                "action": "buy", "ticker": rung.ticker, "side": "over",
+                "stake_dollars": 10.0, "confidence": 0.89, "reasoning": "Drift down 2c.",
+                "_markets": {f"{rung.ticker}:over": {"ask_cents": 84, "apollo_p_win": 0.89, "net_ev_cents": 4.0, "zone": "SAFE"}},
+                "_memory_ids": [], "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = DriftDown2Brain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert engine.positions_api() == []
+
+    # 3) Ask moves +1c (84 -> 85) and net EV drops below +0.5c (p_win=0.86 -> 86 - 85 - 0.89 = +0.11c) -> aborted
+    rung.yes_ask, rung.yes_bid, rung.p_under = 84, 82, 0.14
+
+    class StaleEvBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            rung.yes_ask = 85
+            rung.yes_bid = 83
+            return {
+                "action": "buy", "ticker": rung.ticker, "side": "over",
+                "stake_dollars": 10.0, "confidence": 0.86, "reasoning": "Thin EV.",
+                "_markets": {f"{rung.ticker}:over": {"ask_cents": 84, "apollo_p_win": 0.86, "net_ev_cents": 1.0, "zone": "SAFE"}},
+                "_memory_ids": [], "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = StaleEvBrain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    assert engine.positions_api() == []
+
+    # 4) Ask moves +1c (84 -> 85) with healthy p_win=0.90 (+4.1c EV) -> allowed at 85c!
+    rung.yes_ask, rung.yes_bid, rung.p_under = 84, 82, 0.10
+
+    class Drift1cOkBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            rung.yes_ask = 85
+            rung.yes_bid = 83
+            return {
+                "action": "buy", "ticker": rung.ticker, "side": "over",
+                "stake_dollars": 10.0, "confidence": 0.90, "reasoning": "1c drift still +4c EV.",
+                "_markets": {f"{rung.ticker}:over": {"ask_cents": 84, "apollo_p_win": 0.90, "net_ev_cents": 5.0, "zone": "SAFE"}},
+                "_memory_ids": [], "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = Drift1cOkBrain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    pos = engine.positions_api()
+    assert len(pos) == 1
+    assert pos[0]["entry_price"] == 85
+
+
+def test_combined_25_per_game_budget_counts_open_plus_realized_loss():
+    engine = make_engine()
+    asyncio.run(engine.update_settings({
+        "agent_enabled": True,
+        "claude_review": True,
+        "max_stake_per_trade": 20.0,
+        "max_open_positions": 5,
+        "max_total_exposure": 100.0,
+    }))
+    g = _game_with_board()
+    engine.games, engine.by_id = [g], {g.id: g}
+
+    # Realized profit (+$12) must NOT expand the $25 per-game budget above $25
+    engine.db.insert("positions", {
+        "game_id": g.id, "game_label": g.label, "ticker": "KXNBA1QTOTAL-BOSNYK-50",
+        "strike": 50.5, "side": "over", "segment": "q1", "kind": "total", "team": None,
+        "label": "Q1 Over 50.5", "contracts": 10.0, "entry_price": 85, "cost": 8.59,
+        "fees": 0.09, "opened_at": "2026-12-30T00:00:00Z", "closed_at": "2026-12-30T00:15:00Z",
+        "opened_by": "agent", "mode": "paper", "simulated": False, "strategy_id": "autonomous_brain",
+        "status": "closed", "exit_price": 100, "pnl": 12.00, "training": 0,
+    })
+    assert engine._game_budget_remaining(g.id) == 25.0
+
+    # Replace with a -$14.00 net realized loss + $8.49 open position -> only $2.51 remaining!
+    engine.db.insert("positions", {
+        "game_id": g.id, "game_label": g.label, "ticker": "KXNBA1QSPREAD-BOSNYK-BOS3",
+        "strike": 3.5, "side": "over", "segment": "q1", "kind": "spread", "team": "BOS",
+        "label": "Q1 BOS -3.5", "contracts": 26.0, "entry_price": 85, "cost": 26.00,
+        "fees": 0.25, "opened_at": "2026-12-30T00:01:00Z", "closed_at": "2026-12-30T00:16:00Z",
+        "opened_by": "agent", "mode": "paper", "simulated": False, "strategy_id": "autonomous_brain",
+        "status": "closed", "exit_price": 0, "pnl": -26.00, "training": 0,
+    })
+    # Net realized = +12 - 26 = -14.00 -> remaining $11.00 before open trade
+    assert engine._game_budget_remaining(g.id) == 11.0
+
+    # Open a $8.49 Q2 total -> remaining drops to $2.51
+    asyncio.run(
+        engine.open_position(
+            g, g.quarter_markets["q2"]["total"][0], "over", 10, 84,
+            opened_by="agent", strategy_id="autonomous_brain", watch=True,
+        )
+    )
+    rem = engine._game_budget_remaining(g.id)
+    assert 2.40 <= rem <= 2.60
+
+    # Brain tries to stake $15 on FG total -> clamped to remaining ~$2.51 (total game risk <= $25.00!)
+    g.period = 3
+
+    class BigStakeBrain:
+        available = True
+        nba_watch_available = True
+
+        async def decide_trade(self, game):
+            return {
+                "action": "buy", "ticker": "KXNBATOTAL-BOSNYK-235", "side": "under",
+                "stake_dollars": 15.0, "confidence": 0.90, "reasoning": "FG Under.",
+                "_markets": {"KXNBATOTAL-BOSNYK-235:under": {"ask_cents": 85, "apollo_p_win": 0.90, "net_ev_cents": 4.0, "zone": "SAFE"}},
+                "_memory_ids": [], "_reviewer": "GPT-5.6 Sol",
+            }
+
+    engine.brain = BigStakeBrain()
+    asyncio.run(engine._autonomous_scan(g.id))
+    open_now = engine.positions_api()
+    assert len(open_now) == 2
+    total_open_cost = sum(p["cost"] for p in open_now)
+    assert 14.0 + total_open_cost <= 25.0 + 1e-6
+    assert engine._game_budget_remaining(g.id) < 1.0
+
+
+def test_watch_exit_aborts_when_bid_drops_below_35c_during_llm_call():
+    from courtside.agent.watch import WatchState
+
+    engine = make_engine()
+    g = _game_with_board()
+    engine.games, engine.by_id = [g], {g.id: g}
+    rung = g.quarter_markets["q2"]["total"][0]
+    pos = asyncio.run(
+        engine.open_position(
+            g, rung, "over", 10, 84,
+            opened_by="agent", strategy_id="autonomous_brain", watch=True,
+        )
+    )
+    rung.yes_bid = 38
+    st = engine.watcher.states.setdefault(pos["id"], WatchState())
+    st.ml_read = {"zone": "DANGER", "p_win": 0.45, "p_loss": 0.55, "wake_claude": True, "recommend_sell": True}
+
+    class LateCrashSellBrain:
+        available = True
+        nba_watch_available = True
+
+        async def review_watched(self, game_id, bet, why):
+            # Bid crashes from 38c to 12c while the LLM is thinking -> MUST abort sell and hold!
+            rung.yes_bid = 12
+            return {"action": "sell", "win_chance": 0.35, "concern": "high", "reason": "DANGER alert; sell."}
+
+    engine.brain = LateCrashSellBrain()
+    asyncio.run(engine._ask_about_bet(pos["id"], "Apollo Watch [DANGER]"))
+    # Position must STILL be open (no 12c panic dump!)
+    assert len(engine.positions_api()) == 1
+    assert engine.trades_api() == []
+
+
+
 
 
