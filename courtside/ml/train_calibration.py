@@ -70,7 +70,14 @@ def _apply_cal(raw_p: np.ndarray, params: dict[str, Any]) -> np.ndarray:
     return np.clip(out, 1e-4, 1.0 - 1e-4)
 
 
-def _fit_family(raw_va: np.ndarray, y_va: np.ndarray, raw_te: np.ndarray, y_te: np.ndarray, name: str) -> dict[str, Any]:
+def _fit_family(
+    raw_va: np.ndarray,
+    y_va: np.ndarray,
+    g_va: np.ndarray,
+    raw_te: np.ndarray,
+    y_te: np.ndarray,
+    name: str,
+) -> dict[str, Any]:
     # 1. Fit smooth 2-parameter logit scaling (a, b) minimizing Val binary log-loss
     l_va = logit(np.clip(raw_va, 1e-4, 1.0 - 1e-4))
     res = minimize(
@@ -81,20 +88,26 @@ def _fit_family(raw_va: np.ndarray, y_va: np.ndarray, raw_te: np.ndarray, y_te: 
     )
     a, b = float(res.x[0]), float(res.x[1])
 
-    # 2. Fit a compact 33-knot monotonic isotonic curve on Val, then pick blend weight via 2-fold Val CV
-    iso = IsotonicRegression(y_min=0.001, y_max=0.999, out_of_bounds="clip")
-    mid = len(raw_va) // 2
-    iso_a = IsotonicRegression(y_min=0.001, y_max=0.999, out_of_bounds="clip").fit(raw_va[:mid], y_va[:mid])
-    iso_b = IsotonicRegression(y_min=0.001, y_max=0.999, out_of_bounds="clip").fit(raw_va[mid:], y_va[mid:])
-    oof_iso = np.concatenate([iso_b.predict(raw_va[:mid]), iso_a.predict(raw_va[mid:])])
+    # 2. Fit a compact 49-knot monotonic isotonic curve on Val, picking blend weight via
+    # strictly disjoint game-grouped 2-fold CV (zero overlapping games across halves!).
+    uniq_games = np.unique(g_va)
+    half_games = uniq_games[: len(uniq_games) // 2]
+    fold_a = np.isin(g_va, half_games)
+    fold_b = ~fold_a
     p_platt_va = expit(a * l_va + b)
-
     best_w, best_ll = 0.0, _log_loss(p_platt_va, y_va)
-    for w in (0.15, 0.30, 0.50, 0.70):
-        ll = _log_loss((1.0 - w) * p_platt_va + w * oof_iso, y_va)
-        if ll < best_ll - 1e-5:
-            best_ll, best_w = ll, w
+    if np.any(fold_a) and np.any(fold_b):
+        iso_a = IsotonicRegression(y_min=0.001, y_max=0.999, out_of_bounds="clip").fit(raw_va[fold_a], y_va[fold_a])
+        iso_b = IsotonicRegression(y_min=0.001, y_max=0.999, out_of_bounds="clip").fit(raw_va[fold_b], y_va[fold_b])
+        oof_iso = np.empty_like(raw_va, dtype=np.float64)
+        oof_iso[fold_a] = iso_b.predict(raw_va[fold_a])
+        oof_iso[fold_b] = iso_a.predict(raw_va[fold_b])
+        for w in (0.15, 0.30, 0.50, 0.70):
+            ll = _log_loss((1.0 - w) * p_platt_va + w * oof_iso, y_va)
+            if ll < best_ll - 1e-5:
+                best_ll, best_w = ll, w
 
+    iso = IsotonicRegression(y_min=0.001, y_max=0.999, out_of_bounds="clip")
     iso.fit(raw_va, y_va)
     grid_x = np.linspace(0.01, 0.99, 49)
     grid_y = iso.predict(grid_x)
@@ -134,23 +147,25 @@ def _collect_total_samples(
     mu: np.ndarray,
     sd: np.ndarray,
     final_val: np.ndarray,
+    game_idx: np.ndarray,
     mask: np.ndarray,
     *,
     p_ot: np.ndarray | None = None,
     ot_mean: float = 0.0,
     ot_sd: float = 1.0,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     idx = np.flatnonzero(mask)
     if len(idx) == 0:
-        return np.array([], dtype=np.float64), np.array([], dtype=np.float64)
+        return np.array([], dtype=np.float64), np.array([], dtype=np.float64), np.array([], dtype=np.int32)
     c = cur[idx]
     m = mu[idx]
     s = np.maximum(sd[idx], 0.35)
     fv = final_val[idx]
+    g = game_idx[idx]
     pot = p_ot[idx] if p_ot is not None else None
     ot_tot_sd = np.sqrt(s * s + ot_sd * ot_sd) if pot is not None else None
 
-    ps, ys = [], []
+    ps, ys, gs = [], [], []
     for z in STRIKE_Z:
         strike = _half_strike(c + m + z * s)
         valid = strike > c + 0.5
@@ -165,7 +180,8 @@ def _collect_total_samples(
         y_u = (fv[valid] < strike[valid]).astype(np.float64)
         ps.append(p_u)
         ys.append(y_u)
-    return np.concatenate(ps), np.concatenate(ys)
+        gs.append(g[valid])
+    return np.concatenate(ps), np.concatenate(ys), np.concatenate(gs)
 
 
 def _collect_margin_samples(
@@ -173,23 +189,26 @@ def _collect_margin_samples(
     mu: np.ndarray,
     sd: np.ndarray,
     final_m: np.ndarray,
+    game_idx: np.ndarray,
     mask: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     idx = np.flatnonzero(mask)
     if len(idx) == 0:
-        return np.array([], dtype=np.float64), np.array([], dtype=np.float64)
+        return np.array([], dtype=np.float64), np.array([], dtype=np.float64), np.array([], dtype=np.int32)
     c = cur_m[idx]
     m = mu[idx]
     s = np.maximum(sd[idx], 0.35)
     fm = final_m[idx]
-    ps, ys = [], []
+    g = game_idx[idx]
+    ps, ys, gs = [], [], []
     for z in STRIKE_Z:
         strike = _half_strike(c + m + z * s)
         p_no = _phi((strike - (c + m)) / s)
         y_no = (fm < strike).astype(np.float64)
         ps.append(p_no)
         ys.append(y_no)
-    return np.concatenate(ps), np.concatenate(ys)
+        gs.append(g)
+    return np.concatenate(ps), np.concatenate(ys), np.concatenate(gs)
 
 
 def train_calibration(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_DIR) -> dict[str, Any]:
@@ -225,28 +244,29 @@ def train_calibration(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_DI
     ot_mean = float(info["ot_mean"])
     ot_sd = float(info["ot_sd"])
 
-    print("[calibration] Fitting out-of-fold probability calibrators on Val -> testing on Test...", flush=True)
+    gidx = meta["game_idx"]
+    print("[calibration] Fitting out-of-fold probability calibrators on disjoint game halves (Val -> Test)...", flush=True)
     families: dict[str, Any] = {}
 
     # 1. Full-game totals (includes OT branch!)
-    p_va, y_va = _collect_total_samples(cur_tot, ens_mu, ens_sd, final_tot, va & (secs_g >= 20), p_ot=ens_p_ot, ot_mean=ot_mean, ot_sd=ot_sd)
-    p_te, y_te = _collect_total_samples(cur_tot, ens_mu, ens_sd, final_tot, te & (secs_g >= 20), p_ot=ens_p_ot, ot_mean=ot_mean, ot_sd=ot_sd)
-    families["game_total"] = _fit_family(p_va, y_va, p_te, y_te, "game_total")
+    p_va, y_va, g_va = _collect_total_samples(cur_tot, ens_mu, ens_sd, final_tot, gidx, va & (secs_g >= 20), p_ot=ens_p_ot, ot_mean=ot_mean, ot_sd=ot_sd)
+    p_te, y_te, _ = _collect_total_samples(cur_tot, ens_mu, ens_sd, final_tot, gidx, te & (secs_g >= 20), p_ot=ens_p_ot, ot_mean=ot_mean, ot_sd=ot_sd)
+    families["game_total"] = _fit_family(p_va, y_va, g_va, p_te, y_te, "game_total")
 
     # 2. All-quarter totals (Q1, Q2, Q3, Q4)
-    p_va, y_va = _collect_total_samples(q_pts, qt_mu, qt_sd, q_final_tot, va & (secs_q >= 20))
-    p_te, y_te = _collect_total_samples(q_pts, qt_mu, qt_sd, q_final_tot, te & (secs_q >= 20))
-    families["q_total"] = _fit_family(p_va, y_va, p_te, y_te, "q_total")
+    p_va, y_va, g_va = _collect_total_samples(q_pts, qt_mu, qt_sd, q_final_tot, gidx, va & (secs_q >= 20))
+    p_te, y_te, _ = _collect_total_samples(q_pts, qt_mu, qt_sd, q_final_tot, gidx, te & (secs_q >= 20))
+    families["q_total"] = _fit_family(p_va, y_va, g_va, p_te, y_te, "q_total")
 
     # 3. Full-game spreads
-    p_va, y_va = _collect_margin_samples(cur_m, gm_mu, gm_sd, final_m, va & (secs_g >= 20))
-    p_te, y_te = _collect_margin_samples(cur_m, gm_mu, gm_sd, final_m, te & (secs_g >= 20))
-    families["game_spread"] = _fit_family(p_va, y_va, p_te, y_te, "game_spread")
+    p_va, y_va, g_va = _collect_margin_samples(cur_m, gm_mu, gm_sd, final_m, gidx, va & (secs_g >= 20))
+    p_te, y_te, _ = _collect_margin_samples(cur_m, gm_mu, gm_sd, final_m, gidx, te & (secs_g >= 20))
+    families["game_spread"] = _fit_family(p_va, y_va, g_va, p_te, y_te, "game_spread")
 
     # 4. All-quarter spreads (Q1, Q2, Q3, Q4)
-    p_va, y_va = _collect_margin_samples(q_m, qm_mu, qm_sd, q_final_m, va & (secs_q >= 20))
-    p_te, y_te = _collect_margin_samples(q_m, qm_mu, qm_sd, q_final_m, te & (secs_q >= 20))
-    families["q_spread"] = _fit_family(p_va, y_va, p_te, y_te, "q_spread")
+    p_va, y_va, g_va = _collect_margin_samples(q_m, qm_mu, qm_sd, q_final_m, gidx, va & (secs_q >= 20))
+    p_te, y_te, _ = _collect_margin_samples(q_m, qm_mu, qm_sd, q_final_m, gidx, te & (secs_q >= 20))
+    families["q_spread"] = _fit_family(p_va, y_va, g_va, p_te, y_te, "q_spread")
 
     payload = {
         "version": "apollo_v4",

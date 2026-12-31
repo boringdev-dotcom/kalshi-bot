@@ -34,7 +34,7 @@ def build_dataset(
     out_dir.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
-    rows = conn.execute("SELECT * FROM games ORDER BY game_date ASC, espn_id ASC").fetchall()
+    rows = conn.execute("SELECT * FROM games ORDER BY start_time ASC, game_date ASC, espn_id ASC").fetchall()
     conn.close()
 
     prior_state = TeamPriorState()
@@ -97,7 +97,7 @@ def build_dataset(
                 home_reg_pts=summary.get("home_reg_pts"),
                 away_reg_pts=summary.get("away_reg_pts"),
                 team_poss=summary.get("team_poss"),
-                game_date=str(row.get("game_date") or ""),
+                game_date=str(summary.get("game_date") or row.get("game_date") or ""),
             )
             if summary.get("player_stints"):
                 player_prior_state.update_after_game(summary["player_stints"])

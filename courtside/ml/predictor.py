@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -23,6 +24,7 @@ from .features import (
     PlayerPriorState,
     TeamPriorState,
     extract_live,
+    summarize_finished_live_game,
 )
 
 ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
@@ -108,6 +110,8 @@ class NBAPredictor:
         self.model_name: str = MODEL_NAME
         self.priors = TeamPriorState()
         self.player_priors = PlayerPriorState()
+        self._priors_lock = threading.RLock()
+        self._applied_game_ids: set[str] = set()
         self._model_feature_names: list[str] = list(FEATURE_NAMES)
         self._boosters: dict[str, Any] = {}
         self._ort_sess: Any = None
@@ -230,7 +234,8 @@ class NBAPredictor:
         if cached is not None and cached[0] == cache_key:
             return cached[1]
 
-        feat, seq = extract_live(game, self.priors, self.player_priors)
+        with self._priors_lock:
+            feat, seq = extract_live(game, self.priors, self.player_priors)
         n_gbdt = len(self._model_feature_names)
         feat_gbdt = feat[:n_gbdt] if n_gbdt <= len(feat) else feat
         X = feat_gbdt.reshape(1, -1)
@@ -329,6 +334,120 @@ class NBAPredictor:
             self._pred_cache.clear()
         self._pred_cache[game.id] = (cache_key, pred)
         return pred
+
+    def _latest_prior_date(self, state: TeamPriorState) -> str:
+        dates = [str(v.get("last_date") or "") for v in state.stats.values() if v.get("last_date")]
+        return max(dates) if dates else ""
+
+    def load_runtime_priors(self, db: Any) -> bool:
+        """Restore persisted live team/player priors from DB if newer than baked-in artifacts."""
+        if db is None:
+            return False
+        try:
+            saved = db.get("apollo_live_priors")
+        except Exception:
+            return False
+        if not isinstance(saved, dict):
+            return False
+        saved_team_dict = saved.get("team_priors")
+        if not isinstance(saved_team_dict, dict):
+            return False
+        saved_team = TeamPriorState.from_dict(saved_team_dict)
+        with self._priors_lock:
+            art_latest = self._latest_prior_date(self.priors)
+            saved_latest = self._latest_prior_date(saved_team)
+            if saved_latest and saved_latest >= art_latest:
+                self.priors = saved_team
+                saved_player_dict = saved.get("player_priors")
+                if isinstance(saved_player_dict, dict) and saved_player_dict:
+                    self.player_priors = PlayerPriorState.from_dict(saved_player_dict)
+                self._applied_game_ids = set(str(x) for x in (saved.get("applied_game_ids") or [])[-2000:])
+                self._pred_cache.clear()
+                return True
+        return False
+
+    def _persist_runtime_priors(self, db: Any) -> None:
+        if db is None:
+            return
+        try:
+            db.set("apollo_live_priors", {
+                "team_priors": self.priors.to_dict(),
+                "player_priors": self.player_priors.to_dict(),
+                "applied_game_ids": sorted(self._applied_game_ids)[-2000:],
+            })
+        except Exception as exc:
+            log.warning("Could not persist runtime Apollo priors (%s)", type(exc).__name__)
+
+    def update_from_finished_game(self, game: Game, db: Any = None) -> bool:
+        """Update live team & player priors once a real NBA game finishes (keeps rest/B2B & ratings fresh)."""
+        if not game or game.simulated or game.state != "final":
+            return False
+        with self._priors_lock:
+            if game.id in self._applied_game_ids:
+                return False
+            summary = summarize_finished_live_game(game)
+            if not summary:
+                return False
+            self.priors.update_after_game(
+                summary["home"],
+                summary["away"],
+                summary["reg_total"],
+                summary["q4_total"],
+                summary["three_rate"],
+                summary["fta_rate"],
+                home_reg_pts=summary["home_reg_pts"],
+                away_reg_pts=summary["away_reg_pts"],
+                team_poss=summary["team_poss"],
+                game_date=summary["game_date"],
+            )
+            if summary.get("player_stints"):
+                self.player_priors.update_after_game(summary["player_stints"])
+            self._applied_game_ids.add(game.id)
+            self._pred_cache.clear()
+            self._persist_runtime_priors(db)
+            return True
+
+    def sync_recent_games(self, recent_games: list[dict[str, Any]], db: Any = None) -> int:
+        """Catch up team priors & exact last_game_date/B2B flags from recent finished ESPN scoreboards."""
+        applied = 0
+        with self._priors_lock:
+            ordered = sorted(recent_games, key=lambda r: (str(r.get("start_time") or ""), str(r.get("game_date") or ""), str(r.get("game_id") or "")))
+            for r in ordered:
+                gid = str(r.get("game_id") or "")
+                gdate = str(r.get("game_date") or "")
+                home = str(r.get("home") or "")
+                away = str(r.get("away") or "")
+                if not gid or not home or not away or gid in self._applied_game_ids:
+                    continue
+                # Skip games strictly older than BOTH teams' already-recorded latest dates
+                h_last = str(self.priors.get(home).get("last_date") or "")
+                a_last = str(self.priors.get(away).get("last_date") or "")
+                if gdate and h_last and a_last and gdate <= h_last and gdate <= a_last:
+                    self._applied_game_ids.add(gid)
+                    continue
+                reg_h = r.get("home_reg_pts")
+                reg_a = r.get("away_reg_pts")
+                reg_tot = float(r.get("reg_total") or ((float(reg_h) + float(reg_a)) if (reg_h is not None and reg_a is not None) else 0.0))
+                if reg_tot <= 120.0 or reg_tot >= 340.0:
+                    continue
+                q4_tot = float(r.get("q4_total") or reg_tot * 0.236)
+                self.priors.update_after_game(
+                    home,
+                    away,
+                    reg_tot,
+                    q4_tot,
+                    0.40,
+                    0.25,
+                    home_reg_pts=float(reg_h) if reg_h is not None else None,
+                    away_reg_pts=float(reg_a) if reg_a is not None else None,
+                    game_date=gdate,
+                )
+                self._applied_game_ids.add(gid)
+                applied += 1
+            if applied > 0:
+                self._pred_cache.clear()
+                self._persist_runtime_priors(db)
+        return applied
 
     def score_watch(
         self,

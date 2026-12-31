@@ -112,6 +112,10 @@ class Engine:
         self.memory = MemoryStore(db)
         self.observer = QuarterObserver(db)
         self.telemetry = TelemetryLogger(telemetry_path_for(getattr(db, "path", ":memory:")))
+        self._last_priors_sync = 0.0
+        self._priors_syncing = False
+        from ..ml.predictor import get_predictor
+        get_predictor().load_runtime_priors(db)
         self.brain = None  # set by main once the Brain exists (it needs the engine)
         self.kalshi = KalshiClient(cfg.kalshi_api_key_id, cfg.private_key, cfg.trading_host)
         self.games: list[Game] = []
@@ -244,6 +248,10 @@ class Engine:
         self.telemetry.maybe_snapshot_board(self.games, self.brain, now_mono=now)
         self.telemetry.tick_post_exit_paths(self.by_id, now_mono=now)
         self.telemetry.grade_finished_segments(self.games)
+        if is_live_feed and not self._priors_syncing and (self._last_priors_sync == 0.0 or now - self._last_priors_sync >= 21600.0):
+            self._last_priors_sync = now
+            self._priors_syncing = True
+            asyncio.get_running_loop().create_task(self._refresh_live_priors())
 
     def _record_timeline(self, game: Game) -> None:
         if game.state == "pre":
@@ -1154,7 +1162,61 @@ class Engine:
                 "plays": g.plays, "context": ctx, "archived_at": now_iso(),
             })
             self._archived.add(g.id)
+            from ..ml.predictor import get_predictor
+            get_predictor().update_from_finished_game(g, db=self.db)
             log.info("archived %s: %d plays", g.label, len(g.plays))
+
+    async def _refresh_live_priors(self) -> None:
+        """Daily/startup ESPN scoreboard catch-up so live rest_days, B2B flags, and team ratings never go stale."""
+        try:
+            import httpx
+            from ..feeds.live import ABBR_FIX, ESPN_SCOREBOARD
+            from ..ml.features import slate_ymd
+            from ..ml.predictor import get_predictor
+
+            today_utc = datetime.now(timezone.utc)
+            days = [(today_utc - timedelta(days=d)).strftime("%Y%m%d") for d in range(1, 8)]
+            recent: list[dict[str, Any]] = []
+            async with httpx.AsyncClient(timeout=12.0) as client:
+                for ymd in reversed(days):
+                    resp = await client.get(ESPN_SCOREBOARD, params={"dates": ymd})
+                    if resp.status_code != 200:
+                        continue
+                    for ev in (resp.json().get("events") or []):
+                        st_type = ((ev.get("status") or {}).get("type") or {})
+                        if not st_type.get("completed"):
+                            continue
+                        comp = (ev.get("competitions") or [{}])[0]
+                        sides = comp.get("competitors") or []
+                        home_s = next((c for c in sides if c.get("homeAway") == "home"), None)
+                        away_s = next((c for c in sides if c.get("homeAway") == "away"), None)
+                        if not home_s or not away_s:
+                            continue
+                        h_abbr = ABBR_FIX.get((home_s.get("team") or {}).get("abbreviation", ""), (home_s.get("team") or {}).get("abbreviation", ""))
+                        a_abbr = ABBR_FIX.get((away_s.get("team") or {}).get("abbreviation", ""), (away_s.get("team") or {}).get("abbreviation", ""))
+                        hq = [int(float(x.get("value") or 0)) for x in (home_s.get("linescores") or [])]
+                        aq = [int(float(x.get("value") or 0)) for x in (away_s.get("linescores") or [])]
+                        if len(hq) < 4 or len(aq) < 4:
+                            continue
+                        st_iso = str(ev.get("date") or "")
+                        recent.append({
+                            "game_id": f"nba-{ev.get('id')}",
+                            "start_time": st_iso,
+                            "game_date": slate_ymd(st_iso, ymd),
+                            "home": h_abbr,
+                            "away": a_abbr,
+                            "home_reg_pts": float(sum(hq[:4])),
+                            "away_reg_pts": float(sum(aq[:4])),
+                            "reg_total": float(sum(hq[:4]) + sum(aq[:4])),
+                            "q4_total": float(hq[3] + aq[3]),
+                        })
+            n = get_predictor().sync_recent_games(recent, db=self.db)
+            if n:
+                log.info("Refreshed live Apollo team priors & rest dates from %d recent finished games", n)
+        except Exception as exc:
+            log.warning("Live Apollo priors refresh skipped (%s)", type(exc).__name__)
+        finally:
+            self._priors_syncing = False
 
     def archived_game(self, query: str) -> Optional[dict[str, Any]]:
         """The most recent archived game whose label or game id matches, e.g. 'MEM' or 'GSW @ MEM'."""

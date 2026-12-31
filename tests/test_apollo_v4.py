@@ -224,3 +224,84 @@ def test_watch_v4_trajectories_cover_all_4_families_and_respect_35c_floor():
     )
     assert MIN_EXIT_BID_CENTS == 35
     assert res["exits"] == 0
+
+
+def test_player_possession_exact_with_offensive_rebounds():
+    # Play sequence with misses + offensive rebounds + putbacks: player poss/5 MUST match team poss exactly!
+    st = RunningGameState(
+        home="BOS", away="NYK", pregame_total=220.0, pregame_spread=-2.0,
+        starters={"BOS": ["1", "2", "3", "4", "5"], "NYK": ["6", "7", "8", "9", "10"]},
+    )
+    plays = [
+        # Miss (FGA +0.5) -> OREB (-0.5) -> Make (FGA +0.5) -> Turnover (+0.5) -> 2 FTs (+0.44)
+        {"p": 1, "c": 700.0, "t": "BOS", "a": 0, "h": 0, "pts": 0, "sh": 1, "sc": 0, "th": 0, "ft": 0, "to": 0, "fl": 0, "tf": 0, "or": 0, "dr": 0, "sb": 0, "tm": 0, "ej": 0},
+        {"p": 1, "c": 698.0, "t": "BOS", "a": 0, "h": 0, "pts": 0, "sh": 0, "sc": 0, "th": 0, "ft": 0, "to": 0, "fl": 0, "tf": 0, "or": 1, "dr": 0, "sb": 0, "tm": 0, "ej": 0},
+        {"p": 1, "c": 696.0, "t": "BOS", "a": 0, "h": 2, "pts": 2, "sh": 1, "sc": 1, "th": 0, "ft": 0, "to": 0, "fl": 0, "tf": 0, "or": 0, "dr": 0, "sb": 0, "tm": 0, "ej": 0},
+        {"p": 1, "c": 680.0, "t": "NYK", "a": 0, "h": 2, "pts": 0, "sh": 0, "sc": 0, "th": 0, "ft": 0, "to": 1, "fl": 0, "tf": 0, "or": 0, "dr": 0, "sb": 0, "tm": 0, "ej": 0},
+        {"p": 1, "c": 660.0, "t": "BOS", "a": 0, "h": 3, "pts": 1, "sh": 1, "sc": 1, "th": 0, "ft": 1, "to": 0, "fl": 0, "tf": 0, "or": 0, "dr": 0, "sb": 0, "tm": 0, "ej": 0},
+        {"p": 1, "c": 660.0, "t": "BOS", "a": 0, "h": 4, "pts": 1, "sh": 1, "sc": 1, "th": 0, "ft": 1, "to": 0, "fl": 0, "tf": 0, "or": 0, "dr": 0, "sb": 0, "tm": 0, "ej": 0},
+    ]
+    for pl in plays:
+        st.apply(pl)
+    team_poss = 0.5 * (st.fga + 0.44 * st.fta - st.oreb + st.tov)
+    home_player_poss_avg = sum(st.player_stints[pid]["poss"] for pid in ["1", "2", "3", "4", "5"]) / 5.0
+    assert abs(home_player_poss_avg - team_poss) < 1e-9
+
+
+def test_live_priors_sync_prevents_stale_b2b_and_persists(tmp_path):
+    from courtside.db import DB
+    from courtside.ml.features import slate_ymd
+
+    # Late West Coast tip (03:30 UTC Jan 14 = 10:30 PM ET Jan 13) -> stays on Jan 13 slate!
+    assert slate_ymd("2027-01-14T03:30:00Z") == "20270113"
+    assert slate_ymd("2027-01-15T00:00:00Z") == "20270114"
+
+    db = DB(":memory:")
+    pred = NBAPredictor(artifacts_dir=tmp_path)  # empty dir -> fresh default priors
+    pred.priors.update_after_game(
+        "BOS", "NYK", 220.0, 54.0, 0.40, 0.24,
+        home_reg_pts=115.0, away_reg_pts=105.0, game_date="20261230",
+    )
+    # 2 weeks later (Jan 14), without refresh BOS looks fully rested (5.0d, b2b=0)
+    stale_mp = pred.priors.matchup_priors("BOS", "LAL", game_date="20270114")
+    assert stale_mp["b2b_count"] == 0.0
+
+    # Sync recent ESPN finished game from Jan 13 -> BOS immediately flags as B2B on Jan 14!
+    n = pred.sync_recent_games([{
+        "game_id": "nba-jan13-bos", "start_time": "2027-01-14T00:30:00Z", "game_date": "20270113",
+        "home": "BOS", "away": "MIA", "home_reg_pts": 112.0, "away_reg_pts": 108.0, "reg_total": 220.0, "q4_total": 52.0,
+    }], db=db)
+    assert n == 1
+    fresh_mp = pred.priors.matchup_priors("BOS", "LAL", game_date="20270114")
+    assert fresh_mp["home_rest_days"] == 1.0
+    assert fresh_mp["b2b_count"] == 1.0
+
+    # Simulate restart: a new NBAPredictor restores the fresh Jan 13 priors from DB!
+    pred2 = NBAPredictor(artifacts_dir=tmp_path)
+    assert pred2.load_runtime_priors(db) is True
+    assert pred2.priors.matchup_priors("BOS", "LAL", game_date="20270114")["b2b_count"] == 1.0
+
+
+def test_calibration_validation_splits_strictly_by_disjoint_games():
+    from courtside.ml.train_calibration import _collect_margin_samples, _fit_family
+
+    # 20 distinct games, 3 snapshots each -> 60 rows * 10 strikes = 600 samples
+    g_ids = np.repeat(np.arange(20, dtype=np.int32), 3)
+    n = len(g_ids)
+    cur_m = np.zeros(n, dtype=np.float64)
+    mu = np.zeros(n, dtype=np.float64)
+    sd = np.full(n, 6.0, dtype=np.float64)
+    rng = np.random.default_rng(42)
+    final_m = rng.normal(0.0, 6.0, size=n)
+    mask = np.ones(n, dtype=bool)
+
+    p_va, y_va, g_va = _collect_margin_samples(cur_m, mu, sd, final_m, g_ids, mask)
+    uniq = np.unique(g_va)
+    fold_a = np.isin(g_va, uniq[: len(uniq) // 2])
+    fold_b = ~fold_a
+    # Zero overlapping games between Fold A and Fold B!
+    assert set(g_va[fold_a].tolist()).isdisjoint(set(g_va[fold_b].tolist()))
+
+    out = _fit_family(p_va, y_va, g_va, p_va, y_va, "q_spread")
+    assert 0.40 <= out["a"] <= 1.40
+

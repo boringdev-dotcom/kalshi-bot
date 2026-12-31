@@ -212,6 +212,27 @@ FEATURE_LABELS: dict[str, str] = {
 }
 
 
+def slate_ymd(start_time: Optional[str], fallback: str = "") -> str:
+    """Convert an ISO UTC start_time to the NBA US-Eastern slate date (YYYYMMDD).
+
+    Subtracting 6 hours from UTC keeps late West Coast tip-offs (e.g. 10:30 PM ET = 03:30 UTC next day)
+    on their true NBA slate day so rest days and back-to-backs match exactly between training and live.
+    """
+    if start_time:
+        try:
+            from datetime import datetime, timedelta
+
+            s = str(start_time).strip()
+            if "T" in s:
+                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                return (dt - timedelta(hours=6)).strftime("%Y%m%d")
+            if len(s) >= 8:
+                return s[:10].replace("-", "")
+        except ValueError:
+            pass
+    return str(fallback or "")[:10].replace("-", "")
+
+
 def _days_between(prev_ymd: str, cur_ymd: str) -> float:
     """Exact calendar days between two YYYYMMDD date strings (clamped 0..5, default 2.0)."""
     if not prev_ymd or not cur_ymd or len(prev_ymd) < 8 or len(cur_ymd) < 8:
@@ -663,27 +684,25 @@ class RunningGameState:
             pid = play["pid"]
             self.player_fouls[pid] = self.player_fouls.get(pid, 0) + 1
 
-        # Credit elapsed seconds, possessions, and points scored to the 10 players currently on floor BEFORE sub
-        cur_poss = max(0.0, 0.5 * (self.fga + 0.44 * self.fta - self.oreb + self.tov))
+        # Credit exact signed possession delta (so offensive rebounds subtract 0.5 cleanly with 0% drift)
+        d_poss = 0.5 * (is_fga + 0.44 * is_fta - int(bool(play["or"])) + int(bool(play["to"])))
         dt_stint = max(0.0, self.elapsed - self._stint_prev_elapsed)
-        dp_stint = max(0.0, cur_poss - self._stint_prev_poss)
         dh_stint = max(0, self.home_score - self._stint_prev_home)
         da_stint = max(0, self.away_score - self._stint_prev_away)
-        if dt_stint > 0.0 or dp_stint > 0.0 or dh_stint > 0 or da_stint > 0:
+        if dt_stint > 0.0 or d_poss != 0.0 or dh_stint > 0 or da_stint > 0:
             for pid in self.on_court[self.home]:
                 rec = self.player_stints.setdefault(pid, {"secs": 0.0, "poss": 0.0, "pts_for": 0.0, "pts_ag": 0.0})
                 rec["secs"] += dt_stint
-                rec["poss"] += dp_stint
+                rec["poss"] += d_poss
                 rec["pts_for"] += dh_stint
                 rec["pts_ag"] += da_stint
             for pid in self.on_court[self.away]:
                 rec = self.player_stints.setdefault(pid, {"secs": 0.0, "poss": 0.0, "pts_for": 0.0, "pts_ag": 0.0})
                 rec["secs"] += dt_stint
-                rec["poss"] += dp_stint
+                rec["poss"] += d_poss
                 rec["pts_for"] += da_stint
                 rec["pts_ag"] += dh_stint
             self._stint_prev_elapsed = self.elapsed
-            self._stint_prev_poss = cur_poss
             self._stint_prev_home = self.home_score
             self._stint_prev_away = self.away_score
 
@@ -1060,7 +1079,7 @@ def extract_live(
         if prior_state is not None
         else (LEAGUE_TOTAL, LEAGUE_Q4_SHARE, LEAGUE_3PA_RATE, LEAGUE_FTA_RATE)
     )
-    gdate = (game.start_time or "")[:10].replace("-", "") if getattr(game, "start_time", None) else ""
+    gdate = slate_ymd(getattr(game, "start_time", None))
     matchup_p = prior_state.matchup_priors(game.home.abbr, game.away.abbr, gdate) if prior_state is not None else None
     spread = game.fanduel.spread if (game.fanduel and game.fanduel.spread is not None) else None
     starters: dict[str, list[str]] = {game.home.abbr: [], game.away.abbr: []}
@@ -1157,7 +1176,8 @@ def replay_game_samples(
     plays = json.loads(zlib.decompress(row["plays_zlib"]).decode("utf-8"))
 
     priors = prior_state.pair_priors(row["home"], row["away"])
-    matchup_p = prior_state.matchup_priors(row["home"], row["away"], str(row.get("game_date") or ""))
+    gdate = slate_ymd(row.get("start_time"), str(row.get("game_date") or ""))
+    matchup_p = prior_state.matchup_priors(row["home"], row["away"], gdate)
     st = RunningGameState(
         home=row["home"],
         away=row["away"],
@@ -1237,5 +1257,52 @@ def replay_game_samples(
         "three_rate": st.tpa / max(st.fga, 1),
         "fta_rate": st.fta / max(st.fga, 1),
         "player_stints": st.player_stints,
+        "game_date": gdate,
     }
     return samples, summary
+
+
+def summarize_finished_live_game(game: Game) -> Optional[dict[str, Any]]:
+    """Compute post-game team & player stint summary from a finished live `Game` so runtime priors stay fresh."""
+    if game.simulated or game.state != "final":
+        return None
+    hq = list(game.home.quarters or [])
+    aq = list(game.away.quarters or [])
+    if len(hq) < 4 or len(aq) < 4:
+        return None
+    reg_home = float(sum(hq[:4]))
+    reg_away = float(sum(aq[:4]))
+    reg_total = reg_home + reg_away
+    if reg_total <= 120.0 or reg_total >= 340.0:
+        return None
+    ctx = game.context or {}
+    starters: dict[str, list[str]] = {game.home.abbr: [], game.away.abbr: []}
+    for pl in ctx.get("players") or []:
+        if pl.get("starter") and pl.get("team") in starters:
+            starters[pl["team"]].append(str(pl.get("id", "")))
+    st = RunningGameState(
+        home=game.home.abbr,
+        away=game.away.abbr,
+        pregame_total=game.pregame_total,
+        pregame_spread=None,
+        starters=starters,
+    )
+    for raw in game.plays or []:
+        comp = _live_play_to_compact(raw)
+        if int(comp.get("p") or 0) > 4:
+            break
+        st.apply(comp)
+    team_poss = max(70.0, 0.5 * (st.fga + 0.44 * st.fta - st.oreb + st.tov))
+    return {
+        "home": game.home.abbr,
+        "away": game.away.abbr,
+        "reg_total": reg_total,
+        "home_reg_pts": reg_home,
+        "away_reg_pts": reg_away,
+        "team_poss": team_poss,
+        "q4_total": float(hq[3] + aq[3]),
+        "three_rate": st.tpa / max(st.fga, 1),
+        "fta_rate": st.fta / max(st.fga, 1),
+        "player_stints": st.player_stints,
+        "game_date": slate_ymd(getattr(game, "start_time", None)),
+    }
