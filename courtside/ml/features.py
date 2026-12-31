@@ -31,6 +31,9 @@ LEAGUE_EFG = 0.545
 LEAGUE_3PA_RATE = 0.40
 LEAGUE_FTA_RATE = 0.25
 LEAGUE_Q4_SHARE = 0.236
+LEAGUE_ORTG = 113.5
+LEAGUE_PACE = 98.5
+PLAYER_PRIOR_POSS = 400.0  # Bayesian shrinkage weight (~8 full games of possessions)
 
 FEATURE_NAMES: list[str] = [
     # A. Core Game & Clock State (12)
@@ -110,6 +113,27 @@ FEATURE_NAMES: list[str] = [
     "total_minus_expected",
     "three_luck_last_5m",
     "q_share_rem_anchor",
+    # H. Player Lineups, Team Strength & Rest/Fatigue (20) — Apollo v4
+    "home_team_off_rtg",
+    "home_team_def_rtg",
+    "away_team_off_rtg",
+    "away_team_def_rtg",
+    "team_net_diff",
+    "team_expected_pace",
+    "home_rest_days",
+    "away_rest_days",
+    "rest_diff",
+    "b2b_count",
+    "home_on_off_rtg",
+    "home_on_def_rtg",
+    "away_on_off_rtg",
+    "away_on_def_rtg",
+    "lineup_net_diff",
+    "matchup_scoring_rtg",
+    "on_court_pace_avg",
+    "home_lineup_vs_starters",
+    "away_lineup_vs_starters",
+    "star_foul_trouble_impact",
 ]
 
 FEATURE_INDEX: dict[str, int] = {name: i for i, name in enumerate(FEATURE_NAMES)}
@@ -165,26 +189,65 @@ FEATURE_LABELS: dict[str, str] = {
     "starters_total_on": "total starters currently on floor",
     "total_minus_expected": "points ahead/behind pregame pace",
     "three_luck_last_5m": "recent 5-min 3-point shooting streak",
+    "home_team_off_rtg": "home team rolling offensive rating",
+    "home_team_def_rtg": "home team rolling defensive rating",
+    "away_team_off_rtg": "away team rolling offensive rating",
+    "away_team_def_rtg": "away team rolling defensive rating",
+    "team_net_diff": "overall team net-rating matchup edge",
+    "team_expected_pace": "expected matchup pace from both teams",
+    "home_rest_days": "home team days of rest",
+    "away_rest_days": "away team days of rest",
+    "rest_diff": "rest advantage between teams",
+    "b2b_count": "teams playing on a back-to-back",
+    "home_on_off_rtg": "home active 5-man lineup offensive strength",
+    "home_on_def_rtg": "home active 5-man lineup defensive strength",
+    "away_on_off_rtg": "away active 5-man lineup offensive strength",
+    "away_on_def_rtg": "away active 5-man lineup defensive strength",
+    "lineup_net_diff": "live on-court 5v5 lineup quality edge",
+    "matchup_scoring_rtg": "live on-court offense vs defense scoring efficiency",
+    "on_court_pace_avg": "pace profile of the 10 players on court",
+    "home_lineup_vs_starters": "home active lineup strength vs starters (bench drop)",
+    "away_lineup_vs_starters": "away active lineup strength vs starters (bench drop)",
+    "star_foul_trouble_impact": "impact-weighted foul trouble on key players",
 }
+
+
+def _days_between(prev_ymd: str, cur_ymd: str) -> float:
+    """Exact calendar days between two YYYYMMDD date strings (clamped 0..5, default 2.0)."""
+    if not prev_ymd or not cur_ymd or len(prev_ymd) < 8 or len(cur_ymd) < 8:
+        return 2.0
+    try:
+        from datetime import date
+
+        d0 = date(int(prev_ymd[:4]), int(prev_ymd[4:6]), int(prev_ymd[6:8]))
+        d1 = date(int(cur_ymd[:4]), int(cur_ymd[4:6]), int(cur_ymd[6:8]))
+        diff = (d1 - d0).days
+        if diff < 0 or diff > 30:
+            return 2.0
+        return float(min(max(diff, 0), 5))
+    except ValueError:
+        return 2.0
 
 
 @dataclass
 class TeamPriorState:
     """Strictly chronological exponentially-weighted priors per NBA team."""
     alpha: float = 0.08
-    stats: dict[str, dict[str, float]] = field(default_factory=dict)
+    stats: dict[str, dict[str, Any]] = field(default_factory=dict)
 
-    def get(self, team: str) -> dict[str, float]:
-        return self.stats.get(
-            team,
-            {
-                "total": LEAGUE_TOTAL,
-                "q4_share": LEAGUE_Q4_SHARE,
-                "three_rate": LEAGUE_3PA_RATE,
-                "fta_rate": LEAGUE_FTA_RATE,
-                "games": 0.0,
-            },
-        )
+    def get(self, team: str) -> dict[str, Any]:
+        raw = self.stats.get(team) or {}
+        return {
+            "total": float(raw.get("total", LEAGUE_TOTAL)),
+            "q4_share": float(raw.get("q4_share", LEAGUE_Q4_SHARE)),
+            "three_rate": float(raw.get("three_rate", LEAGUE_3PA_RATE)),
+            "fta_rate": float(raw.get("fta_rate", LEAGUE_FTA_RATE)),
+            "off_rtg": float(raw.get("off_rtg", LEAGUE_ORTG)),
+            "def_rtg": float(raw.get("def_rtg", LEAGUE_ORTG)),
+            "pace": float(raw.get("pace", LEAGUE_PACE)),
+            "games": float(raw.get("games", 0.0)),
+            "last_date": str(raw.get("last_date") or ""),
+        }
 
     def pair_priors(self, home: str, away: str) -> tuple[float, float, float, float]:
         hp, ap = self.get(home), self.get(away)
@@ -195,6 +258,27 @@ class TeamPriorState:
             0.5 * (hp["fta_rate"] + ap["fta_rate"]),
         )
 
+    def matchup_priors(self, home: str, away: str, game_date: str = "") -> dict[str, float]:
+        """Return strictly pre-game team Off/Def/Net ratings, pace, and rest/B2B features."""
+        hp, ap = self.get(home), self.get(away)
+        h_off, h_def = hp["off_rtg"], hp["def_rtg"]
+        a_off, a_def = ap["off_rtg"], ap["def_rtg"]
+        h_rest = _days_between(hp["last_date"], game_date) if game_date else 2.0
+        a_rest = _days_between(ap["last_date"], game_date) if game_date else 2.0
+        b2b = float(int(h_rest <= 1.0) + int(a_rest <= 1.0)) if game_date else 0.0
+        return {
+            "home_off_rtg": h_off,
+            "home_def_rtg": h_def,
+            "away_off_rtg": a_off,
+            "away_def_rtg": a_def,
+            "team_net_diff": (h_off - h_def) - (a_off - a_def),
+            "team_expected_pace": 0.5 * (hp["pace"] + ap["pace"]),
+            "home_rest_days": h_rest,
+            "away_rest_days": a_rest,
+            "rest_diff": h_rest - a_rest,
+            "b2b_count": b2b,
+        }
+
     def update_after_game(
         self,
         home: str,
@@ -203,11 +287,17 @@ class TeamPriorState:
         q4_total: float,
         three_rate: float,
         fta_rate: float,
+        *,
+        home_reg_pts: Optional[float] = None,
+        away_reg_pts: Optional[float] = None,
+        team_poss: Optional[float] = None,
+        game_date: str = "",
     ) -> None:
         if reg_total <= 120 or reg_total >= 340:
             return
         q4_sh = min(max(q4_total / max(reg_total, 1.0), 0.14), 0.34)
-        for team in (home, away):
+        poss_per_team = float(team_poss) if (team_poss is not None and 70.0 <= team_poss <= 135.0) else LEAGUE_PACE
+        for is_home, team in ((True, home), (False, away)):
             cur = dict(self.get(team))
             n = cur["games"]
             w = max(self.alpha, 1.0 / (n + 6.0))
@@ -215,15 +305,125 @@ class TeamPriorState:
             cur["q4_share"] = (1 - w) * cur["q4_share"] + w * q4_sh
             cur["three_rate"] = (1 - w) * cur["three_rate"] + w * min(max(three_rate, 0.2), 0.65)
             cur["fta_rate"] = (1 - w) * cur["fta_rate"] + w * min(max(fta_rate, 0.1), 0.5)
+            if home_reg_pts is not None and away_reg_pts is not None:
+                pts_for = float(home_reg_pts if is_home else away_reg_pts)
+                pts_ag = float(away_reg_pts if is_home else home_reg_pts)
+                off_g = min(max(100.0 * pts_for / poss_per_team, 80.0), 150.0)
+                def_g = min(max(100.0 * pts_ag / poss_per_team, 80.0), 150.0)
+                cur["off_rtg"] = (1 - w) * cur["off_rtg"] + w * off_g
+                cur["def_rtg"] = (1 - w) * cur["def_rtg"] + w * def_g
+                cur["pace"] = (1 - w) * cur["pace"] + w * poss_per_team
             cur["games"] = n + 1.0
+            if game_date:
+                cur["last_date"] = game_date
             self.stats[team] = cur
 
-    def to_dict(self) -> dict[str, dict[str, float]]:
-        return {k: {sk: round(sv, 4) for sk, sv in v.items()} for k, v in self.stats.items()}
+    def to_dict(self) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for k, v in self.stats.items():
+            out[k] = {sk: (round(float(sv), 4) if isinstance(sv, (int, float)) else sv) for sk, sv in v.items()}
+        return out
 
     @classmethod
-    def from_dict(cls, data: dict[str, dict[str, float]]) -> "TeamPriorState":
+    def from_dict(cls, data: dict[str, dict[str, Any]]) -> "TeamPriorState":
         return cls(stats={k: dict(v) for k, v in data.items()})
+
+
+@dataclass
+class PlayerPriorState:
+    """Strictly chronological Bayesian-shrunk on-court impact priors per ESPN player ID.
+
+    Tracks per-player rolling OffRtg, DefRtg, NetRtg (+/- per 100 poss), and Pace from exact
+    10-man stints in play-by-play. Updated strictly AFTER each finished game (zero lookahead).
+    """
+
+    alpha: float = 0.04
+    prior_poss: float = PLAYER_PRIOR_POSS
+    # pid -> {"off_rtg", "def_rtg", "pace", "poss"}
+    stats: dict[str, dict[str, float]] = field(default_factory=dict)
+
+    def get(self, pid: str) -> tuple[float, float, float, float]:
+        """Return Bayesian-shrunk (off_rtg, def_rtg, net_rtg, pace) for one ESPN player ID."""
+        rec = self.stats.get(pid)
+        if not rec:
+            return LEAGUE_ORTG, LEAGUE_ORTG, 0.0, LEAGUE_PACE
+        poss = float(rec.get("poss", 0.0))
+        shrink = poss / (poss + self.prior_poss)
+        off_r = LEAGUE_ORTG + shrink * (float(rec.get("off_rtg", LEAGUE_ORTG)) - LEAGUE_ORTG)
+        def_r = LEAGUE_ORTG + shrink * (float(rec.get("def_rtg", LEAGUE_ORTG)) - LEAGUE_ORTG)
+        pace = LEAGUE_PACE + shrink * (float(rec.get("pace", LEAGUE_PACE)) - LEAGUE_PACE)
+        return off_r, def_r, off_r - def_r, pace
+
+    def lineup_stats(self, on_court_ids: set[str] | list[str]) -> tuple[float, float, float, float]:
+        """Average (off_rtg, def_rtg, net_rtg, pace) of the active players on court (defaults to league avg)."""
+        ids = [str(x) for x in on_court_ids if x]
+        if not ids:
+            return LEAGUE_ORTG, LEAGUE_ORTG, 0.0, LEAGUE_PACE
+        vals = [self.get(pid) for pid in ids]
+        n = float(len(vals))
+        off_r = sum(v[0] for v in vals) / n
+        def_r = sum(v[1] for v in vals) / n
+        pace = sum(v[3] for v in vals) / n
+        return off_r, def_r, off_r - def_r, pace
+
+    def update_after_game(self, stints: dict[str, dict[str, float]]) -> None:
+        """Update player impact priors strictly AFTER a game ends.
+
+        `stints[pid]` = {"secs": float, "poss": float, "pts_for": float, "pts_ag": float}
+        """
+        for pid, st in stints.items():
+            if not pid:
+                continue
+            poss = float(st.get("poss", 0.0))
+            secs = float(st.get("secs", 0.0))
+            if poss < 4.0 or secs < 60.0:
+                continue
+            off_g = min(max(100.0 * float(st.get("pts_for", 0.0)) / poss, 75.0), 155.0)
+            def_g = min(max(100.0 * float(st.get("pts_ag", 0.0)) / poss, 75.0), 155.0)
+            pace_g = min(max(poss * (2880.0 / secs), 75.0), 125.0)
+            cur = self.stats.get(pid)
+            if cur is None:
+                self.stats[pid] = {
+                    "off_rtg": off_g,
+                    "def_rtg": def_g,
+                    "pace": pace_g,
+                    "poss": poss,
+                }
+            else:
+                prev_poss = float(cur["poss"])
+                eff_w = min(0.35, max(self.alpha * (poss / 50.0), poss / (prev_poss + poss + 20.0)))
+                cur["off_rtg"] = (1.0 - eff_w) * cur["off_rtg"] + eff_w * off_g
+                cur["def_rtg"] = (1.0 - eff_w) * cur["def_rtg"] + eff_w * def_g
+                cur["pace"] = (1.0 - eff_w) * cur["pace"] + eff_w * pace_g
+                cur["poss"] = prev_poss + poss
+
+    def to_dict(self) -> dict[str, list[float]]:
+        """Compact serialized dict (`pid -> [off_rtg, def_rtg, pace, poss]`) keeping file <1 MB."""
+        return {
+            pid: [
+                round(float(v["off_rtg"]), 2),
+                round(float(v["def_rtg"]), 2),
+                round(float(v["pace"]), 2),
+                round(float(v["poss"]), 1),
+            ]
+            for pid, v in self.stats.items()
+            if float(v.get("poss", 0.0)) >= 15.0
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "PlayerPriorState":
+        stats: dict[str, dict[str, float]] = {}
+        for pid, v in (data or {}).items():
+            if isinstance(v, list) and len(v) >= 4:
+                stats[str(pid)] = {"off_rtg": float(v[0]), "def_rtg": float(v[1]), "pace": float(v[2]), "poss": float(v[3])}
+            elif isinstance(v, dict):
+                stats[str(pid)] = {
+                    "off_rtg": float(v.get("off_rtg", LEAGUE_ORTG)),
+                    "def_rtg": float(v.get("def_rtg", LEAGUE_ORTG)),
+                    "pace": float(v.get("pace", LEAGUE_PACE)),
+                    "poss": float(v.get("poss", 0.0)),
+                }
+        return cls(stats=stats)
 
 
 def _play_elapsed(period: int, clock_sec: float) -> float:
@@ -332,6 +532,8 @@ class RunningGameState:
         pregame_spread: Optional[float],
         starters: Optional[dict[str, list[str]]] = None,
         team_priors: tuple[float, float, float, float] = (LEAGUE_TOTAL, LEAGUE_Q4_SHARE, LEAGUE_3PA_RATE, LEAGUE_FTA_RATE),
+        matchup_priors: Optional[dict[str, float]] = None,
+        player_priors: Optional[PlayerPriorState] = None,
     ):
         self.home = home
         self.away = away
@@ -339,6 +541,19 @@ class RunningGameState:
         self.pregame_total = float(pregame_total) if pregame_total is not None else LEAGUE_TOTAL
         self.pregame_spread = float(pregame_spread) if pregame_spread is not None else -1.5
         self.team_priors = team_priors
+        self.matchup_priors = matchup_priors or {
+            "home_off_rtg": LEAGUE_ORTG,
+            "home_def_rtg": LEAGUE_ORTG,
+            "away_off_rtg": LEAGUE_ORTG,
+            "away_def_rtg": LEAGUE_ORTG,
+            "team_net_diff": 0.0,
+            "team_expected_pace": LEAGUE_PACE,
+            "home_rest_days": 2.0,
+            "away_rest_days": 2.0,
+            "rest_diff": 0.0,
+            "b2b_count": 0.0,
+        }
+        self.player_priors = player_priors or PlayerPriorState()
 
         self.starters: dict[str, set[str]] = {
             home: set((starters or {}).get(home, [])),
@@ -349,6 +564,12 @@ class RunningGameState:
             away: set(self.starters[away]),
         }
         self.player_fouls: dict[str, int] = {}
+        # Strictly chronological per-player on-court stint accumulator for post-game prior updates
+        self.player_stints: dict[str, dict[str, float]] = {}
+        self._stint_prev_elapsed = 0.0
+        self._stint_prev_home = 0
+        self._stint_prev_away = 0
+        self._stint_prev_poss = 0.0
 
         self.period = 1
         self.clock_sec = float(QUARTER_SECONDS)
@@ -441,6 +662,30 @@ class RunningGameState:
         if play["fl"] and play.get("pid"):
             pid = play["pid"]
             self.player_fouls[pid] = self.player_fouls.get(pid, 0) + 1
+
+        # Credit elapsed seconds, possessions, and points scored to the 10 players currently on floor BEFORE sub
+        cur_poss = max(0.0, 0.5 * (self.fga + 0.44 * self.fta - self.oreb + self.tov))
+        dt_stint = max(0.0, self.elapsed - self._stint_prev_elapsed)
+        dp_stint = max(0.0, cur_poss - self._stint_prev_poss)
+        dh_stint = max(0, self.home_score - self._stint_prev_home)
+        da_stint = max(0, self.away_score - self._stint_prev_away)
+        if dt_stint > 0.0 or dp_stint > 0.0 or dh_stint > 0 or da_stint > 0:
+            for pid in self.on_court[self.home]:
+                rec = self.player_stints.setdefault(pid, {"secs": 0.0, "poss": 0.0, "pts_for": 0.0, "pts_ag": 0.0})
+                rec["secs"] += dt_stint
+                rec["poss"] += dp_stint
+                rec["pts_for"] += dh_stint
+                rec["pts_ag"] += da_stint
+            for pid in self.on_court[self.away]:
+                rec = self.player_stints.setdefault(pid, {"secs": 0.0, "poss": 0.0, "pts_for": 0.0, "pts_ag": 0.0})
+                rec["secs"] += dt_stint
+                rec["poss"] += dp_stint
+                rec["pts_for"] += da_stint
+                rec["pts_ag"] += dh_stint
+            self._stint_prev_elapsed = self.elapsed
+            self._stint_prev_poss = cur_poss
+            self._stint_prev_home = self.home_score
+            self._stint_prev_away = self.away_score
 
         if play["sb"] and play.get("in") and play.get("out"):
             st = play.get("st") or team
@@ -547,8 +792,10 @@ class RunningGameState:
         override_starters_on: Optional[tuple[int, int]] = None,
         override_fouls: Optional[tuple[int, int, int]] = None,
         override_foul_trouble: Optional[int] = None,
+        override_on_court: Optional[tuple[list[str], list[str]]] = None,
+        override_player_fouls: Optional[dict[str, int]] = None,
     ) -> np.ndarray:
-        """Build the 56-dim feature vector at the current game state."""
+        """Build the 90-dim Apollo v4 feature vector at the current game state."""
         p = min(max(self.period, 1), 4)
         c = max(self.clock_sec, 0.0) if self.period <= 4 else 0.0
         secs_left_game = float((4 - p) * QUARTER_SECONDS + c) if self.period <= 4 else 0.0
@@ -673,6 +920,28 @@ class RunningGameState:
         three_luck_last_5m = (tpm_5m - tpa_5m * LEAGUE_3P_PCT) * 3.0
         q_share_rem_anchor = QUARTER_SHARE[p] * (c / QUARTER_SECONDS) * self.pregame_total
 
+        # H. Player Lineups, Team Strength & Rest/Fatigue (20) — Apollo v4
+        mp = self.matchup_priors
+        h_on_ids = override_on_court[0] if override_on_court is not None else self.on_court[self.home]
+        a_on_ids = override_on_court[1] if override_on_court is not None else self.on_court[self.away]
+        h_on_off, h_on_def, h_on_net, h_on_pace = self.player_priors.lineup_stats(h_on_ids)
+        a_on_off, a_on_def, a_on_net, a_on_pace = self.player_priors.lineup_stats(a_on_ids)
+        _, _, h_st_net, _ = self.player_priors.lineup_stats(self.starters[self.home])
+        _, _, a_st_net, _ = self.player_priors.lineup_stats(self.starters[self.away])
+        lineup_net_diff = h_on_net - a_on_net
+        matchup_scoring_rtg = 0.5 * (h_on_off + a_on_def) + 0.5 * (a_on_off + h_on_def)
+        on_court_pace_avg = 0.5 * (h_on_pace + a_on_pace)
+        home_lineup_vs_starters = h_on_net - h_st_net
+        away_lineup_vs_starters = a_on_net - a_st_net
+
+        pf_map = override_player_fouls if override_player_fouls is not None else self.player_fouls
+        ft_thresh = 5 if p >= 4 else (p + 1)
+        star_foul_trouble_impact = 0.0
+        for pid, fl_cnt in pf_map.items():
+            if ft_thresh <= fl_cnt < 6:
+                _, _, p_net, _ = self.player_priors.get(pid)
+                star_foul_trouble_impact += max(0.5, 2.0 + p_net)
+
         return np.array(
             [
                 float(p),
@@ -745,6 +1014,26 @@ class RunningGameState:
                 total_minus_expected,
                 three_luck_last_5m,
                 q_share_rem_anchor,
+                mp["home_off_rtg"],
+                mp["home_def_rtg"],
+                mp["away_off_rtg"],
+                mp["away_def_rtg"],
+                mp["team_net_diff"],
+                mp["team_expected_pace"],
+                mp["home_rest_days"],
+                mp["away_rest_days"],
+                mp["rest_diff"],
+                mp["b2b_count"],
+                h_on_off,
+                h_on_def,
+                a_on_off,
+                a_on_def,
+                lineup_net_diff,
+                matchup_scoring_rtg,
+                on_court_pace_avg,
+                home_lineup_vs_starters,
+                away_lineup_vs_starters,
+                star_foul_trouble_impact,
             ],
             dtype=np.float32,
         )
@@ -759,14 +1048,20 @@ class RunningGameState:
         return out
 
 
-def extract_live(game: Game, prior_state: Optional[TeamPriorState] = None) -> tuple[np.ndarray, np.ndarray]:
-    """Extract (features[56], sequence[64, 14]) directly from a live `courtside.domain.Game`."""
+def extract_live(
+    game: Game,
+    prior_state: Optional[TeamPriorState] = None,
+    player_priors: Optional[PlayerPriorState] = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Extract (features[90], sequence[128, 17]) directly from a live `courtside.domain.Game`."""
     ctx = game.context or {}
     priors = (
         prior_state.pair_priors(game.home.abbr, game.away.abbr)
         if prior_state is not None
         else (LEAGUE_TOTAL, LEAGUE_Q4_SHARE, LEAGUE_3PA_RATE, LEAGUE_FTA_RATE)
     )
+    gdate = (game.start_time or "")[:10].replace("-", "") if getattr(game, "start_time", None) else ""
+    matchup_p = prior_state.matchup_priors(game.home.abbr, game.away.abbr, gdate) if prior_state is not None else None
     spread = game.fanduel.spread if (game.fanduel and game.fanduel.spread is not None) else None
     starters: dict[str, list[str]] = {game.home.abbr: [], game.away.abbr: []}
     for pl in ctx.get("players") or []:
@@ -780,6 +1075,8 @@ def extract_live(game: Game, prior_state: Optional[TeamPriorState] = None) -> tu
         pregame_spread=spread,
         starters=starters,
         team_priors=priors,
+        matchup_priors=matchup_p,
+        player_priors=player_priors,
     )
     for raw in game.plays:
         st.apply(_live_play_to_compact(raw))
@@ -798,10 +1095,12 @@ def extract_live(game: Game, prior_state: Optional[TeamPriorState] = None) -> tu
             for q in range(1, st.period):
                 st.q_totals[q] = game.home.quarters[q - 1] + game.away.quarters[q - 1]
 
-    # Use live boxscore/context for starters_on, team fouls, and foul trouble when available
+    # Use live boxscore/context for starters_on, on_court player IDs, team fouls, and foul trouble
     override_starters = None
     override_fouls = None
     override_ft = None
+    override_on_court = None
+    override_pf = None
     teams_ctx = {t["abbr"]: t for t in ctx.get("teams") or []}
     if game.home.abbr in teams_ctx and game.away.abbr in teams_ctx:
         ht, at = teams_ctx[game.home.abbr], teams_ctx[game.away.abbr]
@@ -811,15 +1110,22 @@ def extract_live(game: Game, prior_state: Optional[TeamPriorState] = None) -> tu
             int(at.get("fouls", 0)),
             int(bool(ht.get("penalty"))) + int(bool(at.get("penalty"))),
         )
+        h_oc = [str(x) for x in (ht.get("on_court") or []) if x]
+        a_oc = [str(x) for x in (at.get("on_court") or []) if x]
+        if h_oc or a_oc:
+            override_on_court = (h_oc, a_oc)
     if ctx.get("players"):
         p = min(max(st.period, 1), 4)
         thresh = 5 if p >= 4 else (p + 1)
         override_ft = sum(1 for pl in ctx["players"] if thresh <= int(pl.get("fouls", 0)) < 6)
+        override_pf = {str(pl.get("id", "")): int(pl.get("fouls", 0)) for pl in ctx["players"] if pl.get("id")}
 
     feat = st.features(
         override_starters_on=override_starters,
         override_fouls=override_fouls,
         override_foul_trouble=override_ft,
+        override_on_court=override_on_court,
+        override_player_fouls=override_pf,
     )
     seq = st.sequence()
     return feat, seq
@@ -829,25 +1135,12 @@ def replay_game_samples(
     row: dict[str, Any],
     prior_state: TeamPriorState,
     *,
+    player_priors: Optional[PlayerPriorState] = None,
     q13_step_sec: float = 45.0,
     q4_step_sec: float = 15.0,
     include_seq: bool = True,
-) -> tuple[list[dict[str, Any]], dict[str, float]]:
-    """Replay one historical game from `espn_games.sqlite` and sample labeled snapshots.
-
-    Returns (samples, game_summary_stats_for_prior_update).
-    Every sample has:
-      - feat: np.ndarray(NUM_FEATURES)
-      - seq: Optional[np.ndarray(SEQ_LEN, SEQ_DIM)]
-      - targets:
-          reg_rem_pts: remaining regulation points from this snapshot to end of Q4
-          final_rem_pts: remaining total points including OT
-          went_ot: 0 or 1
-          final_margin: final (home - away) margin (OT included)
-          q_rem_pts: remaining points in the current quarter
-          q_rem_margin: remaining (home - away) margin in the current quarter
-          period, secs_left_game, secs_left_q, current_total, current_margin, q_points, q_margin
-    """
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Replay one historical game from `espn_games.sqlite` and sample labeled snapshots."""
     home_q = json.loads(row["home_quarters"]) if isinstance(row["home_quarters"], str) else row["home_quarters"]
     away_q = json.loads(row["away_quarters"]) if isinstance(row["away_quarters"], str) else row["away_quarters"]
     if len(home_q) < 4 or len(away_q) < 4:
@@ -864,6 +1157,7 @@ def replay_game_samples(
     plays = json.loads(zlib.decompress(row["plays_zlib"]).decode("utf-8"))
 
     priors = prior_state.pair_priors(row["home"], row["away"])
+    matchup_p = prior_state.matchup_priors(row["home"], row["away"], str(row.get("game_date") or ""))
     st = RunningGameState(
         home=row["home"],
         away=row["away"],
@@ -871,6 +1165,8 @@ def replay_game_samples(
         pregame_spread=row["pregame_spread"],
         starters=starters,
         team_priors=priors,
+        matchup_priors=matchup_p,
+        player_priors=player_priors,
     )
 
     samples: list[dict[str, Any]] = []
@@ -931,10 +1227,15 @@ def replay_game_samples(
             }
         )
 
+    team_poss = max(70.0, 0.5 * (st.fga + 0.44 * st.fta - st.oreb + st.tov))
     summary = {
         "reg_total": reg_total,
+        "home_reg_pts": float(reg_home),
+        "away_reg_pts": float(reg_away),
+        "team_poss": team_poss,
         "q4_total": float(home_q[3] + away_q[3]),
         "three_rate": st.tpa / max(st.fga, 1),
         "fta_rate": st.fta / max(st.fga, 1),
+        "player_stints": st.player_stints,
     }
     return samples, summary

@@ -511,6 +511,9 @@ def train_all_gbdt(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_DIR) 
 
     # Copy team priors into artifacts dir
     (out_dir / "team_priors.json").write_text((data_dir / "team_priors.json").read_text())
+    pp_src = data_dir / "player_priors.json"
+    if pp_src.exists():
+        (out_dir / "player_priors.json").write_text(pp_src.read_text())
 
     cal = {
         "feature_names": FEATURE_NAMES,

@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from .collect import DEFAULT_DB
-from .features import NUM_FEATURES, SEQ_DIM, SEQ_LEN, TeamPriorState, replay_game_samples
+from .features import NUM_FEATURES, SEQ_DIM, SEQ_LEN, PlayerPriorState, TeamPriorState, replay_game_samples
 
 DEFAULT_OUT = Path("data/ml/dataset")
 
@@ -38,6 +38,7 @@ def build_dataset(
     conn.close()
 
     prior_state = TeamPriorState()
+    player_prior_state = PlayerPriorState()
     t0 = time.monotonic()
 
     feats: list[np.ndarray] = []
@@ -77,9 +78,14 @@ def build_dataset(
             split = 2
 
         samples, summary = replay_game_samples(
-            row, prior_state, q13_step_sec=q13_step_sec, q4_step_sec=q4_step_sec, include_seq=True
+            row,
+            prior_state,
+            player_priors=player_prior_state,
+            q13_step_sec=q13_step_sec,
+            q4_step_sec=q4_step_sec,
+            include_seq=True,
         )
-        # Strictly update team priors AFTER replaying this game (zero lookahead!)
+        # Strictly update team AND player priors AFTER replaying this game (zero lookahead!)
         if summary:
             prior_state.update_after_game(
                 row["home"],
@@ -88,7 +94,13 @@ def build_dataset(
                 summary["q4_total"],
                 summary["three_rate"],
                 summary["fta_rate"],
+                home_reg_pts=summary.get("home_reg_pts"),
+                away_reg_pts=summary.get("away_reg_pts"),
+                team_poss=summary.get("team_poss"),
+                game_date=str(row.get("game_date") or ""),
             )
+            if summary.get("player_stints"):
+                player_prior_state.update_after_game(summary["player_stints"])
             if split == 0 and row["periods"] > 4:
                 ot_pts = (row["home_score"] + row["away_score"]) - summary["reg_total"]
                 if 4.0 <= ot_pts <= 80.0:
@@ -182,7 +194,8 @@ def build_dataset(
     }
     (out_dir / "info.json").write_text(json.dumps(info, indent=2))
     (out_dir / "team_priors.json").write_text(json.dumps(prior_state.to_dict(), indent=2))
-    print(f"[dataset] Built in {time.monotonic() - t0:.1f}s:", json.dumps(info, indent=2))
+    (out_dir / "player_priors.json").write_text(json.dumps(player_prior_state.to_dict(), indent=2))
+    print(f"[dataset] Built in {time.monotonic() - t0:.1f}s ({len(player_prior_state.to_dict()):,} players tracked):", json.dumps(info, indent=2))
     return info
 
 

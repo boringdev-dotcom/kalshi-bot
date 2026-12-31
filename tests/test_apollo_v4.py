@@ -1,0 +1,226 @@
+"""Unit tests for Apollo v4 Phase 2 (Player Lineups + Team Strength) and Phase 3 (Watch v4 & half-point strikes)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+from courtside.domain import Game, Team
+from courtside.ml.features import (
+    FEATURE_INDEX,
+    FEATURE_NAMES,
+    NUM_FEATURES,
+    PlayerPriorState,
+    RunningGameState,
+    TeamPriorState,
+    extract_live,
+    replay_game_samples,
+)
+from courtside.ml.predictor import NBAPredictor
+from courtside.ml.train_calibration import _half_strike as cal_half_strike
+from courtside.ml.train_watch import (
+    MIN_EXIT_BID_CENTS,
+    WATCH_FEATURE_NAMES,
+    _build_watch_trajectories,
+    _half_strike as watch_half_strike,
+    _simulate_watch_policy,
+)
+
+
+def test_apollo_v4_feature_schema_and_half_point_strikes():
+    assert NUM_FEATURES == 90
+    assert len(FEATURE_NAMES) == 90
+    assert len(WATCH_FEATURE_NAMES) == 44
+
+    # Both calibration and Watch strike snappers MUST ALWAYS return .5 boundaries (zero ties!)
+    vals = np.array([-12.5, -5.0, -0.5, 0.0, 0.4, 52.0, 52.5, 52.9, 215.0, 215.5])
+    snapped = cal_half_strike(vals)
+    assert np.allclose(np.abs(snapped - np.floor(snapped)), 0.5)
+    for v in vals:
+        s = watch_half_strike(float(v))
+        assert abs((s - np.floor(s)) - 0.5) < 1e-9
+
+
+def test_player_and_team_priors_detect_bench_drop_rest_and_star_foul_trouble():
+    tp = TeamPriorState()
+    tp.update_after_game(
+        "BOS", "NYK", 220.0, 54.0, 0.42, 0.24,
+        home_reg_pts=120.0, away_reg_pts=100.0, team_poss=100.0, game_date="20261229",
+    )
+    tp.update_after_game(
+        "LAL", "MIA", 210.0, 50.0, 0.38, 0.22,
+        home_reg_pts=105.0, away_reg_pts=105.0, team_poss=98.0, game_date="20261226",
+    )
+    # Round-trip serialization preserves expanded Off/Def/Pace/last_date
+    tp2 = TeamPriorState.from_dict(tp.to_dict())
+    mp = tp2.matchup_priors("BOS", "LAL", game_date="20261230")
+    assert mp["home_rest_days"] == 1.0  # BOS on back-to-back!
+    assert mp["away_rest_days"] == 4.0  # LAL rested 4 days
+    assert mp["b2b_count"] == 1.0
+    assert mp["team_net_diff"] > 0.0  # BOS beat NYK by +20
+
+    # Player priors: Star "101" is +14 net, Bench "106" is -8 net
+    pp = PlayerPriorState()
+    for _ in range(15):
+        pp.update_after_game({
+            "101": {"secs": 2000.0, "poss": 70.0, "pts_for": 86.0, "pts_ag": 76.0},
+            "102": {"secs": 1800.0, "poss": 60.0, "pts_for": 68.0, "pts_ag": 68.0},
+            "106": {"secs": 900.0, "poss": 30.0, "pts_for": 30.0, "pts_ag": 35.0},
+        })
+    pp2 = PlayerPriorState.from_dict(pp.to_dict())
+    assert pp2.get("101")[2] > 5.0
+    assert pp2.get("106")[2] < -2.0
+
+    # Live Game with star 101 ON court vs. subbed OFF for bench 106
+    g = Game(
+        id="nba-v4-test",
+        home=Team(abbr="BOS", name="Celtics", score=34, quarters=[24, 10]),
+        away=Team(abbr="LAL", name="Lakers", score=32, quarters=[22, 10]),
+        state="live",
+        period=2,
+        clock="8:00",
+        clock_seconds=480.0,
+        start_time="2026-12-30T23:00:00Z",
+        pregame_total=222.5,
+        simulated=False,
+        plays=[
+            {"period": 1, "clock": "11:40", "team": "BOS", "away": 0, "home": 2, "points": 2, "text": "Tatum makes 2-pt"},
+            {"period": 1, "clock": "11:15", "team": "LAL", "away": 2, "home": 2, "points": 2, "text": "Davis makes 2-pt"},
+            {"period": 2, "clock": "8:05", "team": "BOS", "away": 32, "home": 34, "points": 2, "text": "White makes 2-pt"},
+        ],
+        context={
+            "players": [
+                {"id": "101", "team": "BOS", "starter": True, "fouls": 0},
+                {"id": "102", "team": "BOS", "starter": True, "fouls": 0},
+                {"id": "106", "team": "BOS", "starter": False, "fouls": 0},
+            ],
+            "teams": [
+                {"abbr": "BOS", "fouls": 1, "penalty": False, "starters_on": 2, "on_court": ["101", "102"]},
+                {"abbr": "LAL", "fouls": 1, "penalty": False, "starters_on": 2, "on_court": ["201", "202"]},
+            ],
+        },
+    )
+    f_star_on, _ = extract_live(g, tp2, pp2)
+    assert f_star_on.shape == (90,)
+    assert np.all(np.isfinite(f_star_on))
+    assert abs(float(f_star_on[FEATURE_INDEX["home_lineup_vs_starters"]])) < 1e-4
+
+    # Sub star 101 out for bench 106 AND put star 101 in foul trouble (3 fouls in Q2)
+    g.context["teams"][0]["on_court"] = ["106", "102"]
+    g.context["players"][0]["fouls"] = 3
+    f_bench_on, _ = extract_live(g, tp2, pp2)
+    assert f_bench_on[FEATURE_INDEX["home_lineup_vs_starters"]] < -3.0
+    assert f_bench_on[FEATURE_INDEX["lineup_net_diff"]] < f_star_on[FEATURE_INDEX["lineup_net_diff"]]
+    assert f_bench_on[FEATURE_INDEX["star_foul_trouble_impact"]] > f_star_on[FEATURE_INDEX["star_foul_trouble_impact"]]
+
+
+def test_replay_game_populates_stints_and_v3_artifacts_stay_backward_compatible():
+    # Synthetic minimal regulation game with substitution
+    plays = []
+    h, a = 0, 0
+    for q in (1, 2, 3, 4):
+        for sec in range(700, 10, -40):
+            h += 2
+            plays.append({"p": q, "c": float(sec), "t": "BOS", "a": a, "h": h, "pts": 2, "sh": 1, "sc": 1, "th": 0, "ft": 0, "to": 0, "fl": 0, "tf": 0, "or": 0, "dr": 0, "sb": 0, "tm": 0, "ej": 0})
+            if q == 2 and sec == 500:
+                plays.append({"p": q, "c": float(sec - 5), "t": "BOS", "a": a, "h": h, "pts": 0, "sh": 0, "sc": 0, "th": 0, "ft": 0, "to": 0, "fl": 0, "tf": 0, "or": 0, "dr": 0, "sb": 1, "tm": 0, "ej": 0, "in": "106", "out": "101", "st": "BOS"})
+            a += 2
+            plays.append({"p": q, "c": float(sec - 15), "t": "NYK", "a": a, "h": h, "pts": 2, "sh": 1, "sc": 1, "th": 0, "ft": 0, "to": 0, "fl": 0, "tf": 0, "or": 0, "dr": 0, "sb": 0, "tm": 0, "ej": 0})
+    row = {
+        "game_id": "g1", "season": 2026, "game_date": "20261228",
+        "home": "BOS", "away": "NYK", "home_score": h, "away_score": a,
+        "home_quarters": [h // 4] * 4, "away_quarters": [a // 4] * 4,
+        "periods": 4, "pregame_total": 220.5, "pregame_spread": -3.5,
+        "starters_json": json.dumps({"BOS": ["101", "102", "103", "104", "105"], "NYK": ["201", "202", "203", "204", "205"]}),
+        "plays_zlib": zlib.compress(json.dumps(plays).encode("utf-8")),
+    }
+    samples, summary = replay_game_samples(row, TeamPriorState(), player_priors=PlayerPriorState(), include_seq=False)
+    assert len(samples) > 10
+    assert samples[0]["feat"].shape == (90,)
+    assert "101" in summary["player_stints"] and "106" in summary["player_stints"]
+    assert summary["player_stints"]["101"]["secs"] > 0 and summary["player_stints"]["106"]["secs"] > 0
+
+    # Existing checked-in Apollo v3 artifacts (70 features) MUST still load and predict cleanly!
+    pred_model = NBAPredictor()
+    if pred_model.available:
+        g = Game(
+            id="nba-v3-compat",
+            home=Team(abbr="BOS", name="Celtics", score=54, quarters=[28, 26]),
+            away=Team(abbr="NYK", name="Knicks", score=50, quarters=[24, 26]),
+            state="live", period=2, clock="5:30", clock_seconds=330.0,
+            pregame_total=224.5, simulated=False,
+            plays=[{"period": 1, "clock": f"{11 - i}:00", "team": "BOS", "away": i * 2, "home": i * 2 + 2, "points": 2, "text": "makes 2-pt"} for i in range(6)],
+        )
+        out = pred_model.predict_game(g)
+        assert out is not None
+        assert out.feat is not None and len(out.feat) == 90
+
+
+def test_watch_v4_trajectories_cover_all_4_families_and_respect_35c_floor():
+    # Build a tiny synthetic 1-game multi-quarter meta/X dataset to verify Watch v4 covers ALL 4 families
+    n_per_q = 14
+    n = n_per_q * 4
+    X = np.zeros((n, NUM_FEATURES), dtype=np.float32)
+    X[:, FEATURE_INDEX["lineup_net_diff"]] = 2.5
+    X[:, FEATURE_INDEX["home_lineup_vs_starters"]] = -1.5
+    X[:, FEATURE_INDEX["away_lineup_vs_starters"]] = 0.5
+
+    periods = np.repeat(np.array([1, 2, 3, 4], dtype=np.int8), n_per_q)
+    secs_q = np.tile(np.linspace(700.0, 40.0, n_per_q, dtype=np.float32), 4)
+    secs_g = (4 - periods) * 720.0 + secs_q
+    cur_tot = np.linspace(4.0, 212.0, n, dtype=np.float32)
+    cur_m = np.linspace(1.0, 6.0, n, dtype=np.float32)
+    q_pts = np.tile(np.linspace(2.0, 52.0, n_per_q, dtype=np.float32), 4)
+    q_m = np.tile(np.linspace(0.0, 4.0, n_per_q, dtype=np.float32), 4)
+    meta = {
+        "game_idx": np.zeros(n, dtype=np.int32),
+        "split": np.full(n, 2, dtype=np.int8),
+        "period": periods,
+        "secs_left_game": secs_g,
+        "secs_left_q": secs_q,
+        "current_total": cur_tot,
+        "current_margin": cur_m,
+        "pregame_total": np.full(n, 220.0, dtype=np.float32),
+        "pregame_spread": np.full(n, -2.5, dtype=np.float32),
+        "q_points": q_pts,
+        "q_margin": q_m,
+        "final_rem_pts": 218.0 - cur_tot,
+        "final_rem_margin": 8.0 - cur_m,
+        "q_rem_pts": 56.0 - q_pts,
+        "q_rem_margin": 5.0 - q_m,
+    }
+    ens_mu = (secs_g / 2880.0) * 220.0
+    ens_sd = np.maximum(1.5, 11.0 * np.sqrt(secs_g / 2880.0))
+    qt_mu = (secs_q / 720.0) * 55.0
+    qt_sd = np.maximum(1.0, 8.0 * np.sqrt(secs_q / 720.0))
+    gm_mu = np.zeros(n, dtype=np.float32)
+    gm_sd = np.maximum(1.0, 10.0 * np.sqrt(secs_g / 2880.0))
+    qm_mu = np.zeros(n, dtype=np.float32)
+    qm_sd = np.maximum(1.0, 6.5 * np.sqrt(secs_q / 720.0))
+
+    W_X, y_lost, _, _, bet_ids, bids, seg_codes, fam_codes = _build_watch_trajectories(
+        X, meta, ens_mu, ens_sd, np.full(n, 0.03, dtype=np.float32), np.full(n, 0.2, dtype=np.float32),
+        gm_mu, gm_sd, qt_mu, qt_sd, qm_mu, qm_sd, 24.0, 9.0, cal={},
+    )
+    assert W_X.shape[1] == 44
+    # Must include ALL 4 families (0=game_total, 1=q_total, 2=game_spread, 3=q_spread)!
+    assert set(fam_codes.tolist()) == {0, 1, 2, 3}
+    assert np.allclose(W_X[:, 41], 2.5)  # lineup_net_diff wired cleanly!
+
+    # Simulate policy: bids below 35c MUST NEVER trigger an exit!
+    res = _simulate_watch_policy(
+        p_loss_pred=np.array([0.80, 0.80, 0.80], dtype=np.float32),
+        bid_cents=np.array([25, 30, 34], dtype=np.int16),
+        y_lost=np.array([1, 1, 1], dtype=np.int8),
+        bet_ids=np.array([1, 1, 1], dtype=np.int32),
+        p_entry_arr=np.array([0.85, 0.85, 0.85], dtype=np.float32),
+        edge_cents=0.0,
+        min_loss_prob=0.50,
+        confirm_steps=1,
+    )
+    assert MIN_EXIT_BID_CENTS == 35
+    assert res["exits"] == 0

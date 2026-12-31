@@ -20,6 +20,7 @@ from .features import (
     FEATURE_INDEX,
     FEATURE_LABELS,
     FEATURE_NAMES,
+    PlayerPriorState,
     TeamPriorState,
     extract_live,
 )
@@ -106,6 +107,8 @@ class NBAPredictor:
         self.calibration: dict[str, Any] = {}
         self.model_name: str = MODEL_NAME
         self.priors = TeamPriorState()
+        self.player_priors = PlayerPriorState()
+        self._model_feature_names: list[str] = list(FEATURE_NAMES)
         self._boosters: dict[str, Any] = {}
         self._ort_sess: Any = None
         self._seq_mean: Optional[np.ndarray] = None
@@ -122,9 +125,13 @@ class NBAPredictor:
             import lightgbm as lgb
 
             self.gbdt_meta = json.loads(meta_path.read_text())
+            self._model_feature_names = list(self.gbdt_meta.get("feature_names") or FEATURE_NAMES)
             priors_path = self.dir / "team_priors.json"
             if priors_path.exists():
                 self.priors = TeamPriorState.from_dict(json.loads(priors_path.read_text()))
+            pp_path = self.dir / "player_priors.json"
+            if pp_path.exists():
+                self.player_priors = PlayerPriorState.from_dict(json.loads(pp_path.read_text()))
 
             names = [
                 "reg_total_mean", "reg_total_sd", "p_ot",
@@ -160,9 +167,13 @@ class NBAPredictor:
 
             cal_path = self.dir / "calibration.json"
             if cal_path.exists():
-                self.calibration = (json.loads(cal_path.read_text())).get("families") or {}
+                cal_raw = json.loads(cal_path.read_text())
+                self.calibration = cal_raw.get("families") or {}
                 if self.calibration:
-                    self.model_name = "Apollo v3"
+                    if len(self._model_feature_names) >= 90 or cal_raw.get("version") == "apollo_v4":
+                        self.model_name = "Apollo v4"
+                    else:
+                        self.model_name = "Apollo v3"
 
             self.available = True
             log.info(
@@ -219,8 +230,10 @@ class NBAPredictor:
         if cached is not None and cached[0] == cache_key:
             return cached[1]
 
-        feat, seq = extract_live(game, self.priors)
-        X = feat.reshape(1, -1)
+        feat, seq = extract_live(game, self.priors, self.player_priors)
+        n_gbdt = len(self._model_feature_names)
+        feat_gbdt = feat[:n_gbdt] if n_gbdt <= len(feat) else feat
+        X = feat_gbdt.reshape(1, -1)
 
         scales = self.gbdt_meta["scales"]
         ot_mean = float(self.gbdt_meta["ot_mean"])
@@ -245,7 +258,9 @@ class NBAPredictor:
         burst_prob = 0.0
         seq_out: Optional[np.ndarray] = None
         if self._ort_sess is not None and self._seq_mean is not None and self._seq_std is not None:
-            x_norm = np.clip((feat - self._seq_mean) / self._seq_std, -8.0, 8.0).astype(np.float32).reshape(1, -1)
+            n_seq_tab = len(self._seq_mean)
+            feat_seq = feat[:n_seq_tab] if n_seq_tab <= len(feat) else feat
+            x_norm = np.clip((feat_seq - self._seq_mean) / self._seq_std, -8.0, 8.0).astype(np.float32).reshape(1, -1)
             seq_out = self._ort_sess.run(["out"], {"seq": seq[None, :, :], "tab": x_norm})[0][0]
             d_mu = 6.0 * math.tanh(float(seq_out[0]) / 6.0)
             d_lsd = 0.25 * math.tanh(float(seq_out[1]))
@@ -291,7 +306,7 @@ class NBAPredictor:
             qm_sd = float(np.clip(qm_sd * math.exp(0.25 * math.tanh(float(seq_out[9]))), 0.35, 25.0))
 
         # 6. Top human-readable pattern drivers (from TreeSHAP on `reg_total_mean`)
-        drivers = _extract_drivers(contrib[:-1], feat)
+        drivers = _extract_drivers(contrib[:-1], feat_gbdt, feature_names=self._model_feature_names)
 
         pred = NBAGamePred(
             reg_rem_mean=reg_mu,
@@ -389,6 +404,15 @@ class NBAPredictor:
             ])
         if n_expected >= 41:
             base_feats.append(float(pred.q_period))
+        if n_expected >= 44:
+            if len(feat) >= 90:
+                base_feats.extend([
+                    float(feat[FEATURE_INDEX["lineup_net_diff"]]),
+                    float(feat[FEATURE_INDEX["home_lineup_vs_starters"]]),
+                    float(feat[FEATURE_INDEX["away_lineup_vs_starters"]]),
+                ])
+            else:
+                base_feats.extend([0.0, 0.0, 0.0])
         vec = np.array([base_feats], dtype=np.float32)
         in_trained_band = p_entry >= 0.55
         if in_trained_band:
@@ -451,10 +475,16 @@ class NBAPredictor:
         }
 
 
-def _extract_drivers(shap_vals: np.ndarray, feat: np.ndarray, top_k: int = 4) -> list[dict[str, Any]]:
+def _extract_drivers(
+    shap_vals: np.ndarray,
+    feat: np.ndarray,
+    top_k: int = 4,
+    feature_names: Optional[list[str]] = None,
+) -> list[dict[str, Any]]:
     """Convert LightGBM TreeSHAP values into concise, human-readable game pattern drivers."""
+    names = feature_names or FEATURE_NAMES[: len(shap_vals)]
     candidates: list[tuple[float, str, float]] = []
-    for i, name in enumerate(FEATURE_NAMES):
+    for i, name in enumerate(names[: len(shap_vals)]):
         if name in _STRUCTURAL_FEATURES:
             continue
         val = float(shap_vals[i])

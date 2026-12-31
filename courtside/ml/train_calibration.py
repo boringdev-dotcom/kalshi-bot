@@ -30,6 +30,11 @@ from .train_gbdt import ARTIFACTS_DIR
 STRIKE_Z = (-1.6, -1.2, -0.8, -0.4, 0.0, 0.4, 0.8, 1.1, 1.35, 1.6)
 
 
+def _half_strike(x: np.ndarray) -> np.ndarray:
+    """Snap continuous targets to exact Kalshi half-point boundaries (..., -0.5, 0.5, 52.5) with zero ties."""
+    return np.floor(x) + 0.5
+
+
 def _phi(x: np.ndarray) -> np.ndarray:
     return 0.5 * (1.0 + erf(x / math.sqrt(2.0)))
 
@@ -147,7 +152,7 @@ def _collect_total_samples(
 
     ps, ys = [], []
     for z in STRIKE_Z:
-        strike = np.round((c + m + z * s) * 2.0) / 2.0 + 0.5
+        strike = _half_strike(c + m + z * s)
         valid = strike > c + 0.5
         if not np.any(valid):
             continue
@@ -179,7 +184,7 @@ def _collect_margin_samples(
     fm = final_m[idx]
     ps, ys = [], []
     for z in STRIKE_Z:
-        strike = np.round((c + m + z * s) * 2.0) / 2.0 + 0.5
+        strike = _half_strike(c + m + z * s)
         p_no = _phi((strike - (c + m)) / s)
         y_no = (fm < strike).astype(np.float64)
         ps.append(p_no)
@@ -244,7 +249,7 @@ def train_calibration(data_dir: Path = DEFAULT_OUT, out_dir: Path = ARTIFACTS_DI
     families["q_spread"] = _fit_family(p_va, y_va, p_te, y_te, "q_spread")
 
     payload = {
-        "version": "apollo_v3",
+        "version": "apollo_v4",
         "elapsed_s": round(time.monotonic() - t0, 1),
         "families": families,
     }

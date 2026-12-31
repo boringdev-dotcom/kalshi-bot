@@ -140,7 +140,7 @@ def evaluate(data_dir: Path = DEFAULT_OUT, art_dir: Path = ARTIFACTS_DIR) -> dic
     # Evaluate across realistic Kalshi ladder offsets around expected total (-6, 0, +4, +8, +11, +14, +18 pts)
     offsets = np.array([-6.0, 0.0, 4.0, 8.0, 11.0, 14.0, 18.0], dtype=np.float32)
     base_center = cur_tot + (meta["secs_left_game"][te_idx] * meta["pregame_total"][te_idx] / 2880.0)
-    strikes = np.round((base_center[:, None] + offsets[None, :]) * 2.0) / 2.0 + 0.5
+    strikes = np.floor(base_center[:, None] + offsets[None, :]) + 0.5
     y_under = (final_tot[:, None] < strikes).astype(np.float32)
 
     base_rem_mu, base_p_ot, base_p_u = _baseline_totals_preds(meta, te_idx, strikes)
