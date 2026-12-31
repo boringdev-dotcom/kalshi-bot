@@ -376,6 +376,29 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
         """Live NBA trade analytics by entry cent, Spread/Total, Over/Under, Quarter/FG, and Watch exits."""
         return await load_analytics_payload(engine.kalshi, db, days=days, post_ws_only=post_ws)
 
+    @app.get("/api/ml/telemetry/status")
+    async def ml_telemetry_status() -> dict[str, Any]:
+        """Health, disk size, and row counts for the isolated non-blocking Apollo v4 telemetry store."""
+        return await asyncio.to_thread(engine.telemetry.status)
+
+    @app.get("/api/ml/telemetry/export")
+    async def ml_telemetry_export(table: str = "all", since: Optional[str] = None, limit: int = 200000) -> Response:
+        """Download gzipped JSONL of Apollo v4 telemetry for offline training on the gaming PC."""
+        try:
+            payload = await asyncio.to_thread(
+                engine.telemetry.export_jsonl_gz,
+                table=table,
+                since=since,
+                limit=max(1, min(limit, 500000)),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return Response(
+            content=payload,
+            media_type="application/gzip",
+            headers={"Content-Disposition": f'attachment; filename="v4_telemetry_{table}.jsonl.gz"'},
+        )
+
     @app.post("/api/sim/train")
     async def sim_train(body: TrainBody) -> dict[str, Any]:
         return await asyncio.to_thread(train, db, engine.playbook, engine.learner, engine.memory, body.episodes)

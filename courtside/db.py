@@ -308,6 +308,7 @@ BOOL_COLUMNS = {"simulated", "training", "pinned", "watch"}
 
 class DB:
     def __init__(self, path: str):
+        self.path = path
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)

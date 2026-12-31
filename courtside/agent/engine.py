@@ -28,6 +28,7 @@ from ..feeds.sim import SimFeed
 from ..history import adjusted_history
 from ..kalshi.client import DUST, LOCATION_STEPS, KalshiClient, KalshiError
 from ..kalshi.sync import SYNC_EVERY_S, outside_sales
+from ..ml.telemetry import TelemetryLogger, telemetry_path_for
 from ..model.quarters import implied_margin, implied_quarter_total
 from ..model.totals import implied_total, refresh_game
 from .learner import Learner
@@ -110,6 +111,7 @@ class Engine:
         ))
         self.memory = MemoryStore(db)
         self.observer = QuarterObserver(db)
+        self.telemetry = TelemetryLogger(telemetry_path_for(getattr(db, "path", ":memory:")))
         self.brain = None  # set by main once the Brain exists (it needs the engine)
         self.kalshi = KalshiClient(cfg.kalshi_api_key_id, cfg.private_key, cfg.trading_host)
         self.games: list[Game] = []
@@ -239,6 +241,9 @@ class Engine:
             self._snapshot_equity()
         if now - self._last_kalshi_snap >= 30.0:
             self._log_kalshi_snapshots(now)
+        self.telemetry.maybe_snapshot_board(self.games, self.brain, now_mono=now)
+        self.telemetry.tick_post_exit_paths(self.by_id, now_mono=now)
+        self.telemetry.grade_finished_segments(self.games)
 
     def _record_timeline(self, game: Game) -> None:
         if game.state == "pre":
@@ -978,6 +983,19 @@ class Engine:
             deadline = time.monotonic() + TICKER_EXIT_COOLDOWN_S
             self._ticker_cooldown[row["ticker"]] = deadline
             self._game_exit_cooldown[(row["game_id"], row["kind"])] = (deadline, self._label(row))
+        if row.get("strategy_id") == "autonomous_brain" and not row.get("simulated"):
+            rung_fin = game.rung(row["ticker"]) if game else None
+            if reason in ("settled_win", "settled_loss"):
+                if game is not None:
+                    self.telemetry.record_watch_point(
+                        position_id=row["id"], game=game, rung=rung_fin, ticker=row["ticker"],
+                        side=row["side"], segment=row["segment"], kind=row["kind"],
+                        strike=float(row["strike"]), is_open=False,
+                        p_win=1.0 if reason == "settled_win" else 0.0,
+                        ml_read=None, event="settle",
+                    )
+            else:
+                self.telemetry.track_post_exit(row, game, rung_fin)
 
         ret = pnl / row["cost"] if row["cost"] else 0.0
         if row["opened_by"] == "agent" and reason != "sold_on_kalshi":  # your sale on Kalshi is not the agent's lesson
@@ -1552,9 +1570,20 @@ class Engine:
             game = self.by_id.get(game_id)
             if decision is None or game is None or game.state != "live":
                 return
+            decision_markets = list((decision.get("_markets") or {}).values())
             if decision.get("action") != "buy":
+                self.telemetry.record_offers(
+                    game, decision_markets, action="pass", reason=str(decision.get("reasoning") or ""),
+                    llm_conf=decision.get("confidence"),
+                )
                 return
             if game.total != snap_total or game.period != snap_period:
+                self.telemetry.record_offers(
+                    game, decision_markets, action="scan",
+                    chosen_key=f"{decision.get('ticker')}:{decision.get('side')}",
+                    chosen_action="skip_stale_score", reason="score moved during LLM call",
+                    llm_conf=decision.get("confidence"),
+                )
                 self._skip(
                     game,
                     Skip(
@@ -1565,6 +1594,12 @@ class Engine:
                 )
                 return
             if float((game.context or {}).get("feed_stale_until") or 0.0) > time.time():
+                self.telemetry.record_offers(
+                    game, decision_markets, action="scan",
+                    chosen_key=f"{decision.get('ticker')}:{decision.get('side')}",
+                    chosen_action="skip_feed_stale", reason="feed stale",
+                    llm_conf=decision.get("confidence"),
+                )
                 self._skip(
                     game,
                     Skip(
@@ -1657,9 +1692,15 @@ class Engine:
 
             # Strict <=1c execution integrity check: abort if Kalshi moved >1c in EITHER direction
             # while the Brain was deciding (both pricier and cheaper >1c moves signal stale info).
+            chosen_key = f"{ticker}:{side}"
             cur_ask = rung.ask(side)
             cur_bid = rung.bid(side)
             if cur_ask is None or not (80 <= cur_ask <= 95) or abs(cur_ask - seen_ask) > MAX_ENTRY_QUOTE_DRIFT_CENTS:
+                self.telemetry.record_offers(
+                    game, decision_markets, action="scan", chosen_key=chosen_key, chosen_action="skip_drift",
+                    reason=f"book moved {seen_ask}c->{cur_ask}c", llm_conf=decision.get("confidence"),
+                    decision_ask=seen_ask, final_ask=cur_ask,
+                )
                 self._skip(
                     game,
                     Skip(
@@ -1670,6 +1711,11 @@ class Engine:
                 )
                 return
             if cur_bid is not None and (cur_ask - cur_bid) > 6:
+                self.telemetry.record_offers(
+                    game, decision_markets, action="scan", chosen_key=chosen_key, chosen_action="skip_spread",
+                    reason=f"spread {cur_ask - cur_bid}c", llm_conf=decision.get("confidence"),
+                    decision_ask=seen_ask, final_ask=cur_ask,
+                )
                 self._skip(
                     game,
                     Skip(
@@ -1685,6 +1731,11 @@ class Engine:
             if self.settings["trading_mode"] == "live" and not game.simulated:
                 live_bid, live_ask = await self._live_quote(ticker, side)
                 if live_ask is None or not (80 <= live_ask <= 95) or abs(live_ask - seen_ask) > MAX_ENTRY_QUOTE_DRIFT_CENTS:
+                    self.telemetry.record_offers(
+                        game, decision_markets, action="scan", chosen_key=chosen_key, chosen_action="skip_drift",
+                        reason=f"live book moved {seen_ask}c->{live_ask}c", llm_conf=decision.get("confidence"),
+                        decision_ask=seen_ask, final_ask=live_ask,
+                    )
                     self._skip(
                         game,
                         Skip(
@@ -1695,6 +1746,11 @@ class Engine:
                     )
                     return
                 if live_bid is None or (live_ask - live_bid) > 6:
+                    self.telemetry.record_offers(
+                        game, decision_markets, action="scan", chosen_key=chosen_key, chosen_action="skip_spread",
+                        reason=f"live spread {live_bid}/{live_ask}", llm_conf=decision.get("confidence"),
+                        decision_ask=seen_ask, final_ask=live_ask,
+                    )
                     self._skip(
                         game,
                         Skip(
@@ -1717,6 +1773,11 @@ class Engine:
             fee_c_now = 7.0 * (limit_px / 100.0) * (1.0 - limit_px / 100.0)
             net_ev_now = p_win_now * 100.0 - limit_px - fee_c_now
             if p_win_now < 0.80 or net_ev_now < MIN_ENTRY_NET_EV_CENTS:
+                self.telemetry.record_offers(
+                    game, decision_markets, action="scan", chosen_key=chosen_key, chosen_action="skip_ev",
+                    reason=f"net_ev={net_ev_now:+.1f}c at {limit_px}c", llm_conf=decision.get("confidence"),
+                    decision_ask=seen_ask, final_ask=limit_px,
+                )
                 self._skip(
                     game,
                     Skip(
@@ -1730,6 +1791,11 @@ class Engine:
                 from .brain import Brain
                 zone_now, _ = Brain._assess_zone(game, rung, side, p_win_now)
                 if zone_now != "SAFE":
+                    self.telemetry.record_offers(
+                        game, decision_markets, action="scan", chosen_key=chosen_key, chosen_action="skip_zone",
+                        reason=f"zone={zone_now}", llm_conf=decision.get("confidence"),
+                        decision_ask=seen_ask, final_ask=limit_px,
+                    )
                     self._skip(
                         game,
                         Skip(
@@ -1774,6 +1840,17 @@ class Engine:
                 context=ctx,
                 memory_ids=decision.get("_memory_ids") or [],
                 watch=not game.simulated,
+            )
+            self.telemetry.record_offers(
+                game, decision_markets, action="scan", chosen_key=chosen_key, chosen_action="buy",
+                reason=str(decision.get("reasoning") or ""), llm_conf=decision.get("confidence"),
+                decision_ask=seen_ask, final_ask=limit_px, fill_price=float(pos["entry_price"]),
+                contracts=float(pos["contracts"]), position_id=int(pos["id"]),
+            )
+            self.telemetry.record_watch_point(
+                position_id=int(pos["id"]), game=game, rung=rung, ticker=ticker, side=side,
+                segment=rung.segment, kind=rung.kind, strike=float(rung.strike),
+                is_open=True, p_win=p_win_now, ml_read=None, event="open",
             )
             reviewer = decision.get("_reviewer") or "Brain"
             label = rung.position_label(side)
@@ -2082,6 +2159,13 @@ class Engine:
                             "ml_p_loss": ml_read["p_loss"], "ml_burst_prob": ml_read["burst_prob"],
                             "action": "sell_signal" if ml_read["recommend_sell"] else ("wake" if ml_read["wake_claude"] else "hold"),
                         })
+                        if row.get("strategy_id") == "autonomous_brain":
+                            self.telemetry.record_watch_point(
+                                position_id=row["id"], game=game, rung=rung, ticker=row["ticker"],
+                                side=row["side"], segment=row["segment"], kind=row["kind"],
+                                strike=float(row["strike"]), is_open=True, p_win=p_now,
+                                ml_read=ml_read, event="tick", now_mono=now,
+                            )
                     if ml_read["wake_claude"]:
                         top_d = "; ".join(d["text"] for d in ml_read.get("drivers") or [])
                         z_tag = ml_read.get("zone") or "DANGER"
@@ -2277,8 +2361,10 @@ class Engine:
                     verdict = {**verdict, "action": "hold", "concern": "high",
                                "reason": f"{verdict['reason']} (No live bid on Kalshi book right now; holding.)"}
             # Abort stale-feed sell if live bid already crashed below the 35c Watch floor OR good news hit the court
+            watch_ev = None
             if verdict["action"] == "sell" and is_autonomous and not game.simulated:
                 if bid is None or bid < WATCH_MIN_EXIT_BID_CENTS:
+                    watch_ev = "abort_floor"
                     verdict = {
                         **verdict,
                         "action": "hold",
@@ -2293,12 +2379,22 @@ class Engine:
                     or int((ctx_g.get("bid_delta_30s") or {}).get(f"{row['ticker']}:{row['side']}", 0)) >= 5
                 )
                 if feed_stale or bid_rebounded:
+                    watch_ev = "abort_stale"
                     verdict = {
                         **verdict,
                         "action": "hold",
                         "concern": "high",
                         "reason": f"{verdict['reason']} (Aborted sell: Kalshi bid jumped or score feed is catching up.)",
                     }
+            if is_autonomous and not game.simulated:
+                self.telemetry.record_watch_point(
+                    position_id=row["id"], game=game, rung=rung, ticker=row["ticker"],
+                    side=row["side"], segment=row["segment"], kind=row["kind"],
+                    strike=float(row["strike"]), is_open=True,
+                    p_win=position_p_win(row["side"], rung),
+                    ml_read=self.watcher.ml_note(bet_id),
+                    event=watch_ev or verdict["action"],
+                )
 
             if not is_autonomous:
                 p_now = position_p_win(row["side"], rung)
@@ -2490,6 +2586,7 @@ class Engine:
         return [base] + sorted(out.values(), key=lambda x: -x["trades"])
 
     async def aclose(self) -> None:
+        self.telemetry.close()
         await self.feed.aclose()
         await self.kalshi.aclose()
 
