@@ -76,7 +76,7 @@ BRAIN_STACKED_COOLDOWN_S = 180.0 # calmer scan cadence when already holding >=2 
 BRAIN_ROUTINE_SCAN_S = 240.0     # routine Brain re-scan interval during live play
 BRAIN_SCORE_TRIGGER_PTS = 10     # score change that triggers a fresh Brain look after cooldown
 TICKER_EXIT_COOLDOWN_S = 300.0   # cooldown before re-entering the exact same ticker after Watch sells it
-MAX_GAME_BUDGET_DOLLARS = 40.0   # combined per-game risk cap: realized losses + open exposure + new bet
+MAX_GAME_BUDGET_DOLLARS = 25.0   # combined per-game risk cap: realized losses + open exposure + new bet
 MAX_ENTRY_QUOTE_DRIFT_CENTS = 1  # abort buy if live ask moved >1c from the quote the Brain analyzed
 MIN_ENTRY_NET_EV_CENTS = 0.5     # deterministic post-fee net EV floor at final executable quote
 WATCH_MIN_EXIT_BID_CENTS = 35    # never panic-sell an autonomous Watch exit below 35c

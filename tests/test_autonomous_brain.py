@@ -711,16 +711,16 @@ def test_correlated_bucket_cap_and_per_game_loss_stop():
     asyncio.run(engine._autonomous_scan(g.id))
     assert len(engine.open_rows()) == 1
 
-    # Also test per-game combined risk budget ($40 realized loss + open cost stops new entries on this game!)
+    # Also test per-game loss stop (-$18 realized loss stops new entries on this game!)
     engine.db.insert("positions", {
         "game_id": g.id, "game_label": g.label, "ticker": "KXNBA1QTOTAL-BOSNYK-50",
         "strike": 50.5, "side": "over", "segment": "q1", "kind": "total", "team": None,
-        "label": "Q1 Over 50.5", "contracts": 38.0, "entry_price": 85, "cost": 32.50,
+        "label": "Q1 Over 50.5", "contracts": 25.0, "entry_price": 85, "cost": 21.50,
         "fees": 0.25, "opened_at": "2026-12-19T00:00:00Z", "closed_at": "2026-12-19T00:15:00Z",
         "opened_by": "agent", "mode": "paper", "simulated": False, "strategy_id": "autonomous_brain",
-        "status": "closed", "exit_price": 0, "pnl": -32.50, "training": 0,
+        "status": "closed", "exit_price": 0, "pnl": -21.50, "training": 0,
     })
-    assert engine._game_realized_pnl(g.id) <= -32.0
+    assert engine._game_realized_pnl(g.id) <= -18.0
     g.period = 3
     class TryFullGameAfterLossStop:
         available = True
@@ -897,7 +897,7 @@ def test_autonomous_scan_enforces_1c_quote_drift_and_post_fee_ev():
     assert pos[0]["entry_price"] == 85
 
 
-def test_combined_40_per_game_budget_counts_open_plus_realized_loss():
+def test_combined_25_per_game_budget_counts_open_plus_realized_loss():
     engine = make_engine()
     asyncio.run(engine.update_settings({
         "agent_enabled": True,
@@ -909,7 +909,7 @@ def test_combined_40_per_game_budget_counts_open_plus_realized_loss():
     g = _game_with_board()
     engine.games, engine.by_id = [g], {g.id: g}
 
-    # Realized profit (+$12) must NOT expand the $40 per-game budget above $40
+    # Realized profit (+$12) must NOT expand the $25 per-game budget above $25
     engine.db.insert("positions", {
         "game_id": g.id, "game_label": g.label, "ticker": "KXNBA1QTOTAL-BOSNYK-50",
         "strike": 50.5, "side": "over", "segment": "q1", "kind": "total", "team": None,
@@ -918,20 +918,21 @@ def test_combined_40_per_game_budget_counts_open_plus_realized_loss():
         "opened_by": "agent", "mode": "paper", "simulated": False, "strategy_id": "autonomous_brain",
         "status": "closed", "exit_price": 100, "pnl": 12.00, "training": 0,
     })
-    assert engine._game_budget_remaining(g.id) == 40.0
+    assert engine._game_budget_remaining(g.id) == 25.0
 
-    # Add a -$41.00 loss -> net realized = +12 - 41 = -29.00 -> remaining $11.00 before open trade
+    # Replace with a -$14.00 net realized loss + $8.49 open position -> only $2.51 remaining!
     engine.db.insert("positions", {
         "game_id": g.id, "game_label": g.label, "ticker": "KXNBA1QSPREAD-BOSNYK-BOS3",
         "strike": 3.5, "side": "over", "segment": "q1", "kind": "spread", "team": "BOS",
-        "label": "Q1 BOS -3.5", "contracts": 48.0, "entry_price": 85, "cost": 41.00,
+        "label": "Q1 BOS -3.5", "contracts": 26.0, "entry_price": 85, "cost": 26.00,
         "fees": 0.25, "opened_at": "2026-12-30T00:01:00Z", "closed_at": "2026-12-30T00:16:00Z",
         "opened_by": "agent", "mode": "paper", "simulated": False, "strategy_id": "autonomous_brain",
-        "status": "closed", "exit_price": 0, "pnl": -41.00, "training": 0,
+        "status": "closed", "exit_price": 0, "pnl": -26.00, "training": 0,
     })
+    # Net realized = +12 - 26 = -14.00 -> remaining $11.00 before open trade
     assert engine._game_budget_remaining(g.id) == 11.0
 
-    # Open a $8.49 Q2 total -> remaining drops to ~$2.51
+    # Open a $8.49 Q2 total -> remaining drops to $2.51
     asyncio.run(
         engine.open_position(
             g, g.quarter_markets["q2"]["total"][0], "over", 10, 84,
@@ -941,7 +942,7 @@ def test_combined_40_per_game_budget_counts_open_plus_realized_loss():
     rem = engine._game_budget_remaining(g.id)
     assert 2.40 <= rem <= 2.60
 
-    # Brain tries to stake $15 on FG total -> clamped to remaining ~$2.51 (total game risk <= $40.00!)
+    # Brain tries to stake $15 on FG total -> clamped to remaining ~$2.51 (total game risk <= $25.00!)
     g.period = 3
 
     class BigStakeBrain:
@@ -961,7 +962,7 @@ def test_combined_40_per_game_budget_counts_open_plus_realized_loss():
     open_now = engine.positions_api()
     assert len(open_now) == 2
     total_open_cost = sum(p["cost"] for p in open_now)
-    assert 29.0 + total_open_cost <= 40.0 + 1e-6
+    assert 14.0 + total_open_cost <= 25.0 + 1e-6
     assert engine._game_budget_remaining(g.id) < 1.0
 
 
