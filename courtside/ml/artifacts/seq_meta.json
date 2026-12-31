@@ -3,10 +3,10 @@
   "n_members": 3,
   "seq_len": 128,
   "seq_dim": 17,
-  "best_val_core_mean": 6.33927,
+  "best_val_core_mean": 6.34787,
   "onnx_max_diff": 2.384185791015625e-07,
-  "cpu_1t_ms": 3.78,
-  "val_rmse_gbdt": 11.1955,
-  "val_rmse_ensemble": 11.1969,
-  "onnx_kb": 2786.5
+  "cpu_1t_ms": 4.91,
+  "val_rmse_gbdt": 11.2291,
+  "val_rmse_ensemble": 11.2303,
+  "onnx_kb": 2809.0
 }
