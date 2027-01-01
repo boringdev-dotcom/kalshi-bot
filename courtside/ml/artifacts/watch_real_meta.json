@@ -1,0 +1,69 @@
+{
+  "version": "apollo_v4_real_watch",
+  "feature_names": [
+    "p_mkt_now",
+    "apollo_p_now",
+    "kalshi_bid_p",
+    "kalshi_mid_p",
+    "spread_c",
+    "bid_minus_entry",
+    "bid_delta_1m",
+    "bid_delta_3m",
+    "bid_min_so_far",
+    "bid_rebound_from_min",
+    "apollo_minus_mid",
+    "p_mkt_minus_bid",
+    "play_age_s",
+    "secs_left_seg",
+    "seg_frac_left",
+    "log_secs_left",
+    "period",
+    "is_total",
+    "is_quarter",
+    "is_under",
+    "abs_margin",
+    "margin_z",
+    "burst_prob",
+    "p_ot",
+    "in_bonus_count",
+    "pace_accel_3m",
+    "drought_secs",
+    "lineup_net_diff",
+    "home_lineup_vs_starters",
+    "away_lineup_vs_starters"
+  ],
+  "anchored_to_kalshi_mid": true,
+  "min_exit_bid_cents": 35,
+  "policy": {
+    "min_loss_prob": 0.55,
+    "edge_cents": 2.5
+  },
+  "val_metrics": {
+    "bets": 12890,
+    "exits": 0,
+    "saved": 0,
+    "shaken": 0,
+    "precision": 0.0,
+    "hold_usd": -118.63,
+    "watch_usd": -118.63,
+    "gain_usd": 0.0,
+    "gain_ci95_usd": [
+      0.0,
+      0.0
+    ]
+  },
+  "test_metrics": {
+    "bets": 12996,
+    "exits": 0,
+    "saved": 0,
+    "shaken": 0,
+    "precision": 0.0,
+    "hold_usd": -121.89,
+    "watch_usd": -121.89,
+    "gain_usd": 0.0,
+    "gain_ci95_usd": [
+      0.0,
+      0.0
+    ]
+  }
+}

@@ -1,0 +1,210 @@
+{
+  "version": "apollo_v4_market",
+  "feed_delay_s": 10,
+  "feature_names": [
+    "apollo_p",
+    "kalshi_mid",
+    "kalshi_ask",
+    "kalshi_bid",
+    "spread_c",
+    "apollo_minus_mid",
+    "apollo_minus_ask",
+    "ask_delta_1m",
+    "ask_delta_3m",
+    "mid_delta_1m",
+    "log_vol_1m",
+    "log_cum_vol",
+    "play_age_s",
+    "secs_left_seg",
+    "seg_frac_left",
+    "period",
+    "is_total",
+    "is_quarter",
+    "is_under",
+    "abs_margin",
+    "margin_z",
+    "burst_prob",
+    "p_ot",
+    "in_bonus_count",
+    "pace_accel_3m",
+    "drought_secs",
+    "lineup_net_diff",
+    "home_lineup_vs_starters",
+    "away_lineup_vs_starters"
+  ],
+  "anchored_to_kalshi_mid": true,
+  "games": {
+    "matched": 506,
+    "train": 303,
+    "val": 101,
+    "test": 102
+  },
+  "samples": {
+    "train": 315724,
+    "val": 129284,
+    "test": 138488
+  },
+  "test_calibration": {
+    "kalshi_mid_brier": 0.09776,
+    "apollo_core_brier": 0.09864,
+    "blend_50_50_brier": 0.09775,
+    "apollo_market_brier": 0.09764,
+    "market_minus_mid_brier_ci95": [
+      -0.0002,
+      0.0
+    ],
+    "kalshi_mid_logloss": 0.34087,
+    "apollo_core_logloss": 0.34364,
+    "apollo_market_logloss": 0.34029
+  },
+  "test_by_family": {
+    "game_total": {
+      "n": 39982,
+      "mid_brier": 0.09722,
+      "core_brier": 0.09752,
+      "market_brier": 0.09701,
+      "mid_ll": 0.33875,
+      "market_ll": 0.33772
+    },
+    "q_total": {
+      "n": 34671,
+      "mid_brier": 0.0995,
+      "core_brier": 0.10084,
+      "market_brier": 0.09939,
+      "mid_ll": 0.3465,
+      "market_ll": 0.346
+    },
+    "game_spread": {
+      "n": 29741,
+      "mid_brier": 0.08939,
+      "core_brier": 0.09002,
+      "market_brier": 0.08928,
+      "mid_ll": 0.31748,
+      "market_ll": 0.31688
+    },
+    "q_spread": {
+      "n": 34094,
+      "mid_brier": 0.10392,
+      "core_brier": 0.10522,
+      "market_brier": 0.10391,
+      "mid_ll": 0.35802,
+      "market_ll": 0.35794
+    }
+  },
+  "test_portfolios": {
+    "core_ev05": {
+      "entries": 1016,
+      "games": 102,
+      "win_rate": 0.8632,
+      "pnl_usd": -24.83,
+      "roi_pct": -2.75,
+      "ci95_usd": [
+        -48.5,
+        -3.37
+      ]
+    },
+    "market_ev05": {
+      "entries": 7,
+      "games": 7,
+      "win_rate": 0.8571,
+      "pnl_usd": 0.29,
+      "roi_pct": 5.13,
+      "ci95_usd": [
+        -1.71,
+        1.31
+      ]
+    },
+    "market_ev10": {
+      "entries": 0,
+      "games": 0,
+      "win_rate": 0.0,
+      "pnl_usd": 0.0,
+      "roi_pct": 0.0,
+      "ci95_usd": [
+        0.0,
+        0.0
+      ]
+    },
+    "market_ev05_slip1c": {
+      "entries": 7,
+      "games": 7,
+      "win_rate": 0.8571,
+      "pnl_usd": 0.23,
+      "roi_pct": 3.91,
+      "ci95_usd": [
+        -1.77,
+        1.25
+      ]
+    }
+  },
+  "real_watch": {
+    "version": "apollo_v4_real_watch",
+    "feature_names": [
+      "p_mkt_now",
+      "apollo_p_now",
+      "kalshi_bid_p",
+      "kalshi_mid_p",
+      "spread_c",
+      "bid_minus_entry",
+      "bid_delta_1m",
+      "bid_delta_3m",
+      "bid_min_so_far",
+      "bid_rebound_from_min",
+      "apollo_minus_mid",
+      "p_mkt_minus_bid",
+      "play_age_s",
+      "secs_left_seg",
+      "seg_frac_left",
+      "log_secs_left",
+      "period",
+      "is_total",
+      "is_quarter",
+      "is_under",
+      "abs_margin",
+      "margin_z",
+      "burst_prob",
+      "p_ot",
+      "in_bonus_count",
+      "pace_accel_3m",
+      "drought_secs",
+      "lineup_net_diff",
+      "home_lineup_vs_starters",
+      "away_lineup_vs_starters"
+    ],
+    "anchored_to_kalshi_mid": true,
+    "min_exit_bid_cents": 35,
+    "policy": {
+      "min_loss_prob": 0.55,
+      "edge_cents": 2.5
+    },
+    "val_metrics": {
+      "bets": 12890,
+      "exits": 0,
+      "saved": 0,
+      "shaken": 0,
+      "precision": 0.0,
+      "hold_usd": -118.63,
+      "watch_usd": -118.63,
+      "gain_usd": 0.0,
+      "gain_ci95_usd": [
+        0.0,
+        0.0
+      ]
+    },
+    "test_metrics": {
+      "bets": 12996,
+      "exits": 0,
+      "saved": 0,
+      "shaken": 0,
+      "precision": 0.0,
+      "hold_usd": -121.89,
+      "watch_usd": -121.89,
+      "gain_usd": 0.0,
+      "gain_ci95_usd": [
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "elapsed_s": 713.1
+}
