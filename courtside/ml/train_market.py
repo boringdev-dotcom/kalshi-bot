@@ -123,6 +123,11 @@ def _fee_cents(price_c: float) -> float:
     return 7.0 * p * (1.0 - p)
 
 
+def _maker_fee_cents(price_c: float) -> float:
+    p = price_c / 100.0
+    return 1.75 * p * (1.0 - p)
+
+
 def _brier(p: np.ndarray, y: np.ndarray) -> float:
     return float(np.mean((p - y) ** 2))
 
@@ -307,6 +312,9 @@ def build_real_market_samples(
     art_dir: Path = ARTIFACTS_DIR,
     feed_delay_s: int = 10,
     max_play_age_s: int = 90,
+    min_ask: int = 50,
+    max_ask: int = 95,
+    collect_watch: bool = True,
 ) -> dict[str, Any]:
     """Replay all matched Kalshi + ESPN games chronologically to produce real-quote Market & Watch tensors."""
     predictor = NBAPredictor(art_dir)
@@ -331,6 +339,8 @@ def build_real_market_samples(
     meta_seg: list[int] = []  # 0=FG, 1..4=Q1..Q4
     meta_ask: list[int] = []
     meta_bid: list[int] = []
+    meta_fut_ask_3m: list[int] = []
+    meta_fut_bid_vol_3m: list[int] = []
     meta_tk_idx: list[int] = []
     meta_ts: list[int] = []
     meta_side: list[int] = []  # 0=under/no, 1=over/yes
@@ -488,7 +498,7 @@ def build_real_market_samples(
 
                     # Append step to any already-active real-bid Watch trajectory for this (tk, side)
                     wkey = (tk, side)
-                    if wkey in active_watch:
+                    if collect_watch and wkey in active_watch:
                         tr = active_watch[wkey]
                         tr["min_bid"] = min(tr["min_bid"], bid)
                         tr["steps"].append({
@@ -506,14 +516,30 @@ def build_real_market_samples(
                             "als": float(feat[FEATURE_INDEX["away_lineup_vs_starters"]]),
                         })
 
-                    # Market calibration sample: all liquid 80-95c offers (spread <= 6c, skip FG Spread YES)
-                    if seg == "game" and kind == "spread" and side == "over":
+                    # Market calibration sample: all liquid [min_ask..max_ask] offers (spread <= 6c)
+                    if min_ask >= 80 and seg == "game" and kind == "spread" and side == "over":
                         continue
-                    if not (80 <= ask <= 95) or spread > 6:
+                    if not (min_ask <= ask <= max_ask) or spread > 6:
                         continue
                     ask_d1 = float(ask - a1) if a1 is not None else 0.0
                     ask_d3 = float(ask - a3) if a3 is not None else 0.0
                     mid_d1 = (mid_p - 0.5 * (b1 + a1) / 100.0) if (b1 is not None and a1 is not None) else 0.0
+
+                    # Future 1..3 min market lows for post-order Maker fill verification ONLY (NEVER a model feature!)
+                    fut_min_ask = 100
+                    fut_min_bid_vol = 100
+                    for dt_f in (60, 120, 180):
+                        cf = pm["by_ts"].get(ts + dt_f)
+                        if cf is None:
+                            continue
+                        yb_f, ya_f, vol_f = cf
+                        bid_f = (100 - ya_f) if side == "under" else yb_f
+                        ask_f = (100 - yb_f) if side == "under" else ya_f
+                        if 0 < bid_f <= ask_f < 100:
+                            if ask_f < fut_min_ask:
+                                fut_min_ask = ask_f
+                            if vol_f > 0 and bid_f < fut_min_bid_vol:
+                                fut_min_bid_vol = bid_f
 
                     X_mkt.append([
                         ap_p,
@@ -553,12 +579,14 @@ def build_real_market_samples(
                     meta_seg.append(0 if seg == "game" else int(seg[1]))
                     meta_ask.append(ask)
                     meta_bid.append(bid)
+                    meta_fut_ask_3m.append(fut_min_ask)
+                    meta_fut_bid_vol_3m.append(fut_min_bid_vol)
                     meta_tk_idx.append(tk_id)
                     meta_ts.append(ts)
                     meta_side.append(0 if side == "under" else 1)
 
                     # Seed one real-bid Watch trajectory per (ticker, side) when entering 80-95c with >=3m left
-                    if wkey not in active_watch and secs_seg >= 180.0 and ap_p >= 0.80:
+                    if collect_watch and wkey not in active_watch and 80 <= ask <= 95 and secs_seg >= 180.0 and ap_p >= 0.80:
                         active_watch[wkey] = {
                             "game_idx": matched_games,
                             "slate": s_ymd,
@@ -592,7 +620,7 @@ def build_real_market_samples(
                 pp.update_after_game(st.player_stints)
 
         if matched_games % 40 == 0:
-            print(f"  [market] Replayed {matched_games} matched games -> {len(X_mkt):,} 80-95c offers, {len(watch_trajs):,} watch paths", flush=True)
+            print(f"  [market] Replayed {matched_games} matched games -> {len(X_mkt):,} {min_ask}-{max_ask}c offers, {len(watch_trajs):,} watch paths", flush=True)
 
     kc.close()
     return {
@@ -605,10 +633,121 @@ def build_real_market_samples(
         "seg": np.asarray(meta_seg, dtype=np.int8),
         "ask": np.asarray(meta_ask, dtype=np.int16),
         "bid": np.asarray(meta_bid, dtype=np.int16),
+        "fut_min_ask_3m": np.asarray(meta_fut_ask_3m, dtype=np.int16),
+        "fut_min_bid_vol_3m": np.asarray(meta_fut_bid_vol_3m, dtype=np.int16),
         "tk_idx": np.asarray(meta_tk_idx, dtype=np.int32),
         "ts": np.asarray(meta_ts, dtype=np.int64),
         "side": np.asarray(meta_side, dtype=np.int8),
         "watch_trajs": watch_trajs,
+    }
+
+
+def _eval_maker_portfolio(
+    probs: np.ndarray,
+    mids: np.ndarray,
+    bids: np.ndarray,
+    asks: np.ndarray,
+    fut_min_ask_3m: np.ndarray,
+    fut_min_bid_vol_3m: np.ndarray,
+    y: np.ndarray,
+    game_idx: np.ndarray,
+    seg: np.ndarray,
+    fam: np.ndarray,
+    tk_idx: np.ndarray,
+    ts: np.ndarray,
+    *,
+    mode: str = "improve_1c",
+    fill_rule: str = "swept",
+    min_ev_cents: float = 0.5,
+    min_mid_edge_cents: float = 0.0,
+    min_ask: int = 50,
+    max_ask: int = 95,
+    ttl_s: int = 180,
+) -> dict[str, Any]:
+    """Conservative passive Maker limit-order simulator (preserves adverse selection!).
+
+    - Posts strictly passive limit price L < ask (`improve_1c`: bid+1 if spread>=2 else bid; `join_bid`: bid).
+    - Charges Kalshi's maker fee `1.75 * p * (1 - p)` cents.
+    - `strict` fill: fills ONLY if future ask drops to <= L within 1..3 min (guaranteed fill, max adverse selection).
+    - `swept` fill: fills if future ask <= L OR (future bid < L on a candle with real traded volume > 0).
+    - Enforces max 1 filled position per (game, seg, kind) bucket and no overlapping resting order within TTL.
+    """
+    order = np.argsort(ts, kind="mergesort")
+    filled_buckets: set[tuple[int, int, int]] = set()
+    filled_tickers: set[int] = set()
+    bucket_busy_until: dict[tuple[int, int, int], int] = {}
+    posted = 0
+    pnls: list[float] = []
+    gids: list[int] = []
+    costs: list[float] = []
+    wins = 0
+    for i in order:
+        ask = int(asks[i])
+        bid = int(bids[i])
+        if not (min_ask <= ask <= max_ask) or bid <= 0 or ask <= bid:
+            continue
+        spread = ask - bid
+        if mode == "improve_1c":
+            limit_c = (bid + 1) if spread >= 2 else bid
+        else:
+            limit_c = bid
+        if limit_c >= ask:
+            continue
+        mid_edge_c = (float(probs[i]) - float(mids[i])) * 100.0
+        if mid_edge_c < min_mid_edge_cents:
+            continue
+        maker_ev = float(probs[i]) * 100.0 - float(limit_c) - _maker_fee_cents(float(limit_c))
+        if maker_ev < min_ev_cents:
+            continue
+
+        is_tot = 1 if int(fam[i]) in (0, 1) else 0
+        bkey = (int(game_idx[i]), int(seg[i]), is_tot)
+        tk = int(tk_idx[i])
+        t_now = int(ts[i])
+        if bkey in filled_buckets or tk in filled_tickers:
+            continue
+        if t_now < bucket_busy_until.get(bkey, 0):
+            continue
+
+        posted += 1
+        bucket_busy_until[bkey] = t_now + ttl_s
+
+        f_ask = int(fut_min_ask_3m[i])
+        f_bid_v = int(fut_min_bid_vol_3m[i])
+        if fill_rule == "strict":
+            is_filled = f_ask <= limit_c
+        else:
+            is_filled = (f_ask <= limit_c) or (f_bid_v < limit_c)
+        if not is_filled:
+            continue
+
+        filled_buckets.add(bkey)
+        filled_tickers.add(tk)
+        cost = (float(limit_c) + _maker_fee_cents(float(limit_c))) / 100.0
+        payout = 1.0 if int(y[i]) == 1 else 0.0
+        pnls.append(payout - cost)
+        costs.append(cost)
+        gids.append(int(game_idx[i]))
+        wins += int(y[i])
+
+    if not pnls:
+        return {
+            "posted": posted, "filled": 0, "fill_rate": 0.0, "games": 0,
+            "win_rate": 0.0, "pnl_usd": 0.0, "roi_pct": 0.0, "ci95_usd": [0.0, 0.0],
+        }
+    arr = np.asarray(pnls, dtype=np.float64)
+    garr = np.asarray(gids, dtype=np.int32)
+    tot_cost = float(np.sum(costs))
+    ci = _game_bootstrap_ci(arr, garr, metric="sum")
+    return {
+        "posted": posted,
+        "filled": len(pnls),
+        "fill_rate": round(len(pnls) / max(posted, 1), 4),
+        "games": int(len(np.unique(garr))),
+        "win_rate": round(wins / len(pnls), 4),
+        "pnl_usd": round(float(arr.sum()), 2),
+        "roi_pct": round(float(arr.sum()) / max(tot_cost, 1e-6) * 100.0, 2),
+        "ci95_usd": [round(ci[0], 2), round(ci[1], 2)],
     }
 
 
@@ -857,9 +996,20 @@ def train_apollo_market(
     espn_db: Path = ESPN_DB,
     out_dir: Path = ARTIFACTS_DIR,
     feed_delay_s: int = 10,
+    min_ask: int = 50,
+    max_ask: int = 95,
+    skip_watch: bool = False,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
-    data = build_real_market_samples(kalshi_db=kalshi_db, espn_db=espn_db, art_dir=out_dir, feed_delay_s=feed_delay_s)
+    data = build_real_market_samples(
+        kalshi_db=kalshi_db,
+        espn_db=espn_db,
+        art_dir=out_dir,
+        feed_delay_s=feed_delay_s,
+        min_ask=min_ask,
+        max_ask=max_ask,
+        collect_watch=not skip_watch,
+    )
     X, y = data["X"], data["y"]
     gidx = data["game_idx"]
     uniq_games = np.unique(gidx)
@@ -938,20 +1088,63 @@ def train_apollo_market(
             "market_ll": round(_logloss(p_mkt_te[fm], y_te[fm]), 5),
         }
 
-    # Executable 1-contract Test portfolios (at recorded ask AND +1c slippage stress)
+    by_price_band: dict[str, Any] = {}
+    asks_te = data["ask"][te_m]
+    for bname, lo_c, hi_c in (("50_64c", 50, 64), ("65_79c", 65, 79), ("80_95c", 80, 95)):
+        bm = (asks_te >= lo_c) & (asks_te <= hi_c)
+        if int(bm.sum()) == 0:
+            continue
+        bci = _game_bootstrap_ci((p_mkt_te[bm] - y_te[bm]) ** 2 - (p_mid_te[bm] - y_te[bm]) ** 2, g_te[bm], metric="mean")
+        by_price_band[bname] = {
+            "n": int(bm.sum()),
+            "mid_brier": round(_brier(p_mid_te[bm], y_te[bm]), 5),
+            "core_brier": round(_brier(p_core_te[bm], y_te[bm]), 5),
+            "market_brier": round(_brier(p_mkt_te[bm], y_te[bm]), 5),
+            "market_minus_mid_ci95": [round(bci[0], 5), round(bci[1], 5)],
+            "mid_ll": round(_logloss(p_mid_te[bm], y_te[bm]), 5),
+            "market_ll": round(_logloss(p_mkt_te[bm], y_te[bm]), 5),
+        }
+
+    # Executable 1-contract Taker Test portfolios (recorded ask + 1c slippage stress)
     portfolios = {
-        "core_ev05": _eval_portfolio(p_core_te, data["ask"][te_m], y[te_m], g_te, data["seg"][te_m], data["fam"][te_m], data["tk_idx"][te_m], data["ts"][te_m], min_ev_cents=0.5),
-        "market_ev05": _eval_portfolio(p_mkt_te, data["ask"][te_m], y[te_m], g_te, data["seg"][te_m], data["fam"][te_m], data["tk_idx"][te_m], data["ts"][te_m], min_ev_cents=0.5),
-        "market_ev10": _eval_portfolio(p_mkt_te, data["ask"][te_m], y[te_m], g_te, data["seg"][te_m], data["fam"][te_m], data["tk_idx"][te_m], data["ts"][te_m], min_ev_cents=1.0),
-        "market_ev05_slip1c": _eval_portfolio(p_mkt_te, data["ask"][te_m], y[te_m], g_te, data["seg"][te_m], data["fam"][te_m], data["tk_idx"][te_m], data["ts"][te_m], min_ev_cents=0.5, extra_slip_cents=1.0),
+        "core_ev05": _eval_portfolio(p_core_te, asks_te, y[te_m], g_te, data["seg"][te_m], data["fam"][te_m], data["tk_idx"][te_m], data["ts"][te_m], min_ev_cents=0.5),
+        "market_ev05": _eval_portfolio(p_mkt_te, asks_te, y[te_m], g_te, data["seg"][te_m], data["fam"][te_m], data["tk_idx"][te_m], data["ts"][te_m], min_ev_cents=0.5),
+        "market_ev10": _eval_portfolio(p_mkt_te, asks_te, y[te_m], g_te, data["seg"][te_m], data["fam"][te_m], data["tk_idx"][te_m], data["ts"][te_m], min_ev_cents=1.0),
+        "market_ev05_slip1c": _eval_portfolio(p_mkt_te, asks_te, y[te_m], g_te, data["seg"][te_m], data["fam"][te_m], data["tk_idx"][te_m], data["ts"][te_m], min_ev_cents=0.5, extra_slip_cents=1.0),
+    }
+
+    # Conservative Passive Maker Limit-Order Test portfolios (vs. Naive Midpoint Control!)
+    bids_te = data["bid"][te_m]
+    fask_te = data["fut_min_ask_3m"][te_m]
+    fbidv_te = data["fut_min_bid_vol_3m"][te_m]
+    seg_te = data["seg"][te_m]
+    fam_te = data["fam"][te_m]
+    tk_te = data["tk_idx"][te_m]
+    ts_te = data["ts"][te_m]
+    y_te_i = y[te_m]
+
+    maker_portfolios = {
+        "naive_mid_imp1_swept": _eval_maker_portfolio(p_mid_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="swept", min_ev_cents=0.5, min_mid_edge_cents=0.0, min_ask=min_ask, max_ask=max_ask),
+        "naive_mid_imp1_strict": _eval_maker_portfolio(p_mid_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="strict", min_ev_cents=0.5, min_mid_edge_cents=0.0, min_ask=min_ask, max_ask=max_ask),
+        "apollo_imp1_ev05_swept": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="swept", min_ev_cents=0.5, min_mid_edge_cents=0.0, min_ask=min_ask, max_ask=max_ask),
+        "apollo_imp1_ev05_strict": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="strict", min_ev_cents=0.5, min_mid_edge_cents=0.0, min_ask=min_ask, max_ask=max_ask),
+        "apollo_imp1_edge05_swept": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="swept", min_ev_cents=1.0, min_mid_edge_cents=0.5, min_ask=min_ask, max_ask=max_ask),
+        "apollo_imp1_edge05_strict": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="strict", min_ev_cents=1.0, min_mid_edge_cents=0.5, min_ask=min_ask, max_ask=max_ask),
+        "apollo_imp1_edge10_swept": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="swept", min_ev_cents=1.5, min_mid_edge_cents=1.0, min_ask=min_ask, max_ask=max_ask),
+        "apollo_imp1_edge10_strict": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="strict", min_ev_cents=1.5, min_mid_edge_cents=1.0, min_ask=min_ask, max_ask=max_ask),
+        "apollo_bid_edge05_swept": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="join_bid", fill_rule="swept", min_ev_cents=1.0, min_mid_edge_cents=0.5, min_ask=min_ask, max_ask=max_ask),
+        "apollo_bid_edge05_strict": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="join_bid", fill_rule="strict", min_ev_cents=1.0, min_mid_edge_cents=0.5, min_ask=min_ask, max_ask=max_ask),
+        "apollo_imp1_50_79_swept": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="swept", min_ev_cents=1.0, min_mid_edge_cents=0.5, min_ask=50, max_ask=79),
+        "apollo_imp1_80_95_swept": _eval_maker_portfolio(p_mkt_te, p_mid_te, bids_te, asks_te, fask_te, fbidv_te, y_te_i, g_te, seg_te, fam_te, tk_te, ts_te, mode="improve_1c", fill_rule="swept", min_ev_cents=1.0, min_mid_edge_cents=0.5, min_ask=80, max_ask=95),
     }
 
     split_by_game = {g: 0 for g in tr_games} | {g: 1 for g in va_games} | {g: 2 for g in te_games}
-    real_watch_meta = _train_real_watch(data["watch_trajs"], model, split_by_game, out_dir)
+    real_watch_meta = {"status": "skipped"} if skip_watch else _train_real_watch(data["watch_trajs"], model, split_by_game, out_dir)
 
     meta = {
         "version": "apollo_v4_market",
         "feed_delay_s": feed_delay_s,
+        "price_band": [min_ask, max_ask],
         "feature_names": MARKET_FEATURE_NAMES,
         "anchored_to_kalshi_mid": True,
         "games": {"matched": data["matched_games"], "train": len(tr_games), "val": len(va_games), "test": len(te_games)},
@@ -966,16 +1159,20 @@ def train_apollo_market(
             "apollo_core_logloss": round(_logloss(p_core_te, y_te), 5),
             "apollo_market_logloss": round(_logloss(p_mkt_te, y_te), 5),
         },
+        "test_by_price_band": by_price_band,
         "test_by_family": by_family,
         "test_portfolios": portfolios,
+        "test_maker_portfolios": maker_portfolios,
         "real_watch": real_watch_meta,
         "elapsed_s": round(time.monotonic() - t0, 1),
     }
     (out_dir / "market_meta.json").write_text(json.dumps(meta, indent=2))
     print("\n=== APOLLO MARKET v4 OUT-OF-SAMPLE TEST ===", flush=True)
     print(json.dumps(meta["test_calibration"], indent=2))
+    print("=== BY PRICE BAND ===", json.dumps(by_price_band, indent=2))
     print("=== BY FAMILY ===", json.dumps(by_family, indent=2))
-    print("=== TEST PORTFOLIOS (1-contract) ===", json.dumps(portfolios, indent=2))
+    print("=== TEST TAKER PORTFOLIOS (1-contract) ===", json.dumps(portfolios, indent=2))
+    print("=== TEST MAKER LIMIT PORTFOLIOS (1-contract, 3m TTL, adverse-selection preserved) ===", json.dumps(maker_portfolios, indent=2))
     print("=== REAL-BID WATCH v4 ===", json.dumps(real_watch_meta, indent=2), flush=True)
     return meta
 
@@ -986,12 +1183,18 @@ def main() -> None:
     parser.add_argument("--espn-db", type=Path, default=ESPN_DB)
     parser.add_argument("--out", type=Path, default=ARTIFACTS_DIR)
     parser.add_argument("--feed-delay-s", type=int, default=10)
+    parser.add_argument("--min-ask", type=int, default=50)
+    parser.add_argument("--max-ask", type=int, default=95)
+    parser.add_argument("--skip-watch", action="store_true")
     args = parser.parse_args()
     train_apollo_market(
         kalshi_db=args.kalshi_db,
         espn_db=args.espn_db,
         out_dir=args.out,
         feed_delay_s=args.feed_delay_s,
+        min_ask=args.min_ask,
+        max_ask=args.max_ask,
+        skip_watch=args.skip_watch,
     )
 
 

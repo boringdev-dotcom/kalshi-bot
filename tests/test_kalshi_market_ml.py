@@ -8,6 +8,7 @@ from courtside.ml.collect_kalshi import parse_candlesticks, parse_kalshi_nba_mar
 from courtside.ml.train_market import (
     MARKET_FEATURE_NAMES,
     REAL_WATCH_FEATURE_NAMES,
+    _eval_maker_portfolio,
     _eval_portfolio,
     _game_bootstrap_ci,
 )
@@ -87,3 +88,35 @@ def test_market_portfolio_evaluator_enforces_bucket_dedup_and_slippage():
 
     lo, hi = _game_bootstrap_ci(np.array([0.15, -0.84, 0.14, 0.16]), np.array([1, 2, 3, 4]), metric="sum")
     assert lo <= hi
+
+
+def test_maker_portfolio_strict_vs_swept_and_ttl():
+    # 3 chronological offers across 2 games:
+    # i=0 (game 1, t=1000): bid=64, ask=68 -> improve_1c posts L=65. fut_ask=70, fut_bid_vol=67 -> NOT filled!
+    # i=1 (game 1, t=1060): within 180s TTL of i=0 -> skipped because order still resting!
+    # i=2 (game 1, t=1200): after TTL -> bid=64, ask=68 -> posts L=65. fut_ask=66, fut_bid_vol=64 -> swept fills, strict does NOT!
+    # i=3 (game 2, t=1260): bid=70, ask=74 -> posts L=71. fut_ask=71, fut_bid_vol=70 -> BOTH strict & swept fill!
+    probs = np.array([0.68, 0.68, 0.68, 0.74], dtype=np.float64)
+    mids = np.array([0.66, 0.66, 0.66, 0.72], dtype=np.float64)
+    bids = np.array([64, 64, 64, 70], dtype=np.int16)
+    asks = np.array([68, 68, 68, 74], dtype=np.int16)
+    fut_ask = np.array([70, 60, 66, 71], dtype=np.int16)
+    fut_bid_v = np.array([67, 59, 64, 70], dtype=np.int16)
+    y = np.array([1, 1, 1, 1], dtype=np.int8)
+    gids = np.array([1, 1, 1, 2], dtype=np.int32)
+    segs = np.array([0, 0, 0, 0], dtype=np.int8)
+    fams = np.array([0, 0, 0, 0], dtype=np.int8)
+    tks = np.array([10, 10, 10, 20], dtype=np.int32)
+    ts = np.array([1000, 1060, 1200, 1260], dtype=np.int64)
+
+    res_swept = _eval_maker_portfolio(
+        probs, mids, bids, asks, fut_ask, fut_bid_v, y, gids, segs, fams, tks, ts,
+        mode="improve_1c", fill_rule="swept", min_ev_cents=1.0, min_mid_edge_cents=0.5,
+    )
+    res_strict = _eval_maker_portfolio(
+        probs, mids, bids, asks, fut_ask, fut_bid_v, y, gids, segs, fams, tks, ts,
+        mode="improve_1c", fill_rule="strict", min_ev_cents=1.0, min_mid_edge_cents=0.5,
+    )
+    assert res_swept["posted"] == 3 and res_swept["filled"] == 2
+    assert res_strict["posted"] == 3 and res_strict["filled"] == 1
+    assert res_swept["pnl_usd"] > res_strict["pnl_usd"] > 0.0
