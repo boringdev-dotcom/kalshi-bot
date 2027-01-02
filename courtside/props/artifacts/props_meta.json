@@ -1,0 +1,417 @@
+{
+  "version": "props_v1_strict_pregame",
+  "slates": {
+    "total": 35,
+    "train": [
+      "20261125",
+      "20261217",
+      21
+    ],
+    "val": [
+      "20261218",
+      "20261225",
+      7
+    ],
+    "test": [
+      "20261226",
+      "20270101",
+      7
+    ]
+  },
+  "samples": {
+    "train": 47319,
+    "val": 19776,
+    "test": 16354
+  },
+  "stage1_stat_rmse": {
+    "pts": {
+      "n_test_player_games": 1130,
+      "rolling_15g_rmse": 5.808,
+      "props_core_rmse": 5.64,
+      "sd_scale": 1.8283
+    },
+    "reb": {
+      "n_test_player_games": 1130,
+      "rolling_15g_rmse": 2.345,
+      "props_core_rmse": 2.266,
+      "sd_scale": 1.6743
+    },
+    "ast": {
+      "n_test_player_games": 1130,
+      "rolling_15g_rmse": 1.704,
+      "props_core_rmse": 1.67,
+      "sd_scale": 1.6066
+    },
+    "tpm": {
+      "n_test_player_games": 1130,
+      "rolling_15g_rmse": 1.218,
+      "props_core_rmse": 1.174,
+      "sd_scale": 1.4766
+    }
+  },
+  "test_calibration": {
+    "kalshi_mid_brier": 0.17125,
+    "props_core_brier": 0.17519,
+    "blend_50_50_brier": 0.17215,
+    "props_market_brier": 0.17124,
+    "market_minus_mid_ci95": [
+      -0.0002,
+      0.0001
+    ],
+    "kalshi_mid_logloss": 0.51743,
+    "props_core_logloss": 0.52813,
+    "props_market_logloss": 0.51719
+  },
+  "test_by_stat": {
+    "pts": {
+      "n": 4407,
+      "mid_brier": 0.17992,
+      "core_brier": 0.18663,
+      "market_brier": 0.18001,
+      "market_minus_mid_ci95": [
+        -0.0001,
+        0.0002
+      ],
+      "mid_ll": 0.53809,
+      "market_ll": 0.53826
+    },
+    "reb": {
+      "n": 4508,
+      "mid_brier": 0.16244,
+      "core_brier": 0.166,
+      "market_brier": 0.16254,
+      "market_minus_mid_ci95": [
+        -0.0003,
+        0.0005
+      ],
+      "mid_ll": 0.49557,
+      "market_ll": 0.49552
+    },
+    "ast": {
+      "n": 3154,
+      "mid_brier": 0.16786,
+      "core_brier": 0.17074,
+      "market_brier": 0.16745,
+      "market_minus_mid_ci95": [
+        -0.0009,
+        0.0
+      ],
+      "mid_ll": 0.51018,
+      "market_ll": 0.50886
+    },
+    "tpm": {
+      "n": 4285,
+      "mid_brier": 0.17411,
+      "core_brier": 0.17639,
+      "market_brier": 0.17416,
+      "market_minus_mid_ci95": [
+        -0.0002,
+        0.0003
+      ],
+      "mid_ll": 0.52454,
+      "market_ll": 0.52446
+    }
+  },
+  "test_by_side": {
+    "YES_over": {
+      "n": 8044,
+      "avg_mid": 0.4711,
+      "actual_win": 0.4749,
+      "mid_brier": 0.17198,
+      "market_brier": 0.17196
+    },
+    "NO_under": {
+      "n": 8310,
+      "avg_mid": 0.5698,
+      "actual_win": 0.5664,
+      "mid_brier": 0.17055,
+      "market_brier": 0.17054
+    }
+  },
+  "test_by_cohort": {
+    "injury_return": {
+      "n": 879,
+      "mid_brier": 0.16096,
+      "core_brier": 0.15781,
+      "market_brier": 0.16057,
+      "taker_market_ev10": {
+        "entries": 0,
+        "slates": 0,
+        "win_rate": 0.0,
+        "pnl_usd": 0.0,
+        "roi_pct": 0.0,
+        "ci95_usd": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "traded_new_team": {
+      "n": 115,
+      "mid_brier": 0.17224,
+      "core_brier": 0.18648,
+      "market_brier": 0.17268,
+      "taker_market_ev10": {
+        "entries": 0,
+        "slates": 0,
+        "win_rate": 0.0,
+        "pnl_usd": 0.0,
+        "roi_pct": 0.0,
+        "ci95_usd": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "starter_promo": {
+      "n": 1576,
+      "mid_brier": 0.17545,
+      "core_brier": 0.17768,
+      "market_brier": 0.17501,
+      "taker_market_ev10": {
+        "entries": 0,
+        "slates": 0,
+        "win_rate": 0.0,
+        "pnl_usd": 0.0,
+        "roi_pct": 0.0,
+        "ci95_usd": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "star_teammate_out": {
+      "n": 707,
+      "mid_brier": 0.16799,
+      "core_brier": 0.17332,
+      "market_brier": 0.16886,
+      "taker_market_ev10": {
+        "entries": 0,
+        "slates": 0,
+        "win_rate": 0.0,
+        "pnl_usd": 0.0,
+        "roi_pct": 0.0,
+        "ci95_usd": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "blowout_game": {
+      "n": 5067,
+      "mid_brier": 0.16748,
+      "core_brier": 0.17196,
+      "market_brier": 0.16719,
+      "taker_market_ev10": {
+        "entries": 0,
+        "slates": 0,
+        "win_rate": 0.0,
+        "pnl_usd": 0.0,
+        "roi_pct": 0.0,
+        "ci95_usd": [
+          0.0,
+          0.0
+        ]
+      }
+    }
+  },
+  "test_taker_portfolios": {
+    "core_ev10": {
+      "entries": 2123,
+      "slates": 7,
+      "win_rate": 0.5563,
+      "pnl_usd": -29.26,
+      "roi_pct": -2.42,
+      "ci95_usd": [
+        -48.53,
+        -8.68
+      ]
+    },
+    "core_ev20": {
+      "entries": 1865,
+      "slates": 7,
+      "win_rate": 0.5539,
+      "pnl_usd": -19.7,
+      "roi_pct": -1.87,
+      "ci95_usd": [
+        -39.85,
+        -3.05
+      ]
+    },
+    "market_ev05": {
+      "entries": 20,
+      "slates": 6,
+      "win_rate": 0.6,
+      "pnl_usd": -1.99,
+      "roi_pct": -14.2,
+      "ci95_usd": [
+        -6.27,
+        2.29
+      ]
+    },
+    "market_ev10": {
+      "entries": 0,
+      "slates": 0,
+      "win_rate": 0.0,
+      "pnl_usd": 0.0,
+      "roi_pct": 0.0,
+      "ci95_usd": [
+        0.0,
+        0.0
+      ]
+    },
+    "market_ev20": {
+      "entries": 0,
+      "slates": 0,
+      "win_rate": 0.0,
+      "pnl_usd": 0.0,
+      "roi_pct": 0.0,
+      "ci95_usd": [
+        0.0,
+        0.0
+      ]
+    },
+    "market_ev10_slip1c": {
+      "entries": 0,
+      "slates": 0,
+      "win_rate": 0.0,
+      "pnl_usd": 0.0,
+      "roi_pct": 0.0,
+      "ci95_usd": [
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "test_maker_portfolios": {
+    "naive_mid_imp1_swept": {
+      "posted": 624,
+      "filled": 151,
+      "fill_rate": 0.242,
+      "slates": 7,
+      "win_rate": 0.4437,
+      "pnl_usd": 3.94,
+      "roi_pct": 6.24,
+      "ci95_usd": [
+        -5.04,
+        14.48
+      ]
+    },
+    "naive_mid_imp1_strict": {
+      "posted": 624,
+      "filled": 53,
+      "fill_rate": 0.0849,
+      "slates": 7,
+      "win_rate": 0.3774,
+      "pnl_usd": -3.6,
+      "roi_pct": -15.26,
+      "ci95_usd": [
+        -10.14,
+        1.59
+      ]
+    },
+    "props_imp1_edge05_swept": {
+      "posted": 1538,
+      "filled": 439,
+      "fill_rate": 0.2854,
+      "slates": 7,
+      "win_rate": 0.6902,
+      "pnl_usd": 4.19,
+      "roi_pct": 1.4,
+      "ci95_usd": [
+        -4.99,
+        15.19
+      ]
+    },
+    "props_imp1_edge05_strict": {
+      "posted": 1538,
+      "filled": 251,
+      "fill_rate": 0.1632,
+      "slates": 7,
+      "win_rate": 0.6614,
+      "pnl_usd": -4.69,
+      "roi_pct": -2.75,
+      "ci95_usd": [
+        -14.66,
+        5.55
+      ]
+    },
+    "props_imp1_edge15_swept": {
+      "posted": 274,
+      "filled": 74,
+      "fill_rate": 0.2701,
+      "slates": 7,
+      "win_rate": 0.6216,
+      "pnl_usd": -2.55,
+      "roi_pct": -5.25,
+      "ci95_usd": [
+        -10.72,
+        4.52
+      ]
+    },
+    "props_imp1_edge15_strict": {
+      "posted": 274,
+      "filled": 36,
+      "fill_rate": 0.1314,
+      "slates": 6,
+      "win_rate": 0.5556,
+      "pnl_usd": -3.95,
+      "roi_pct": -16.51,
+      "ci95_usd": [
+        -6.85,
+        -1.09
+      ]
+    }
+  },
+  "top_market_features": [
+    {
+      "feature": "p_core_minus_mid",
+      "gain_pct": 11.15
+    },
+    {
+      "feature": "p_core_minus_ask",
+      "gain_pct": 9.06
+    },
+    {
+      "feature": "is_yes",
+      "gain_pct": 8.44
+    },
+    {
+      "feature": "missing_team_mins",
+      "gain_pct": 6.56
+    },
+    {
+      "feature": "hit_rate_minus_mid",
+      "gain_pct": 5.9
+    },
+    {
+      "feature": "p_core",
+      "gain_pct": 5.15
+    },
+    {
+      "feature": "pred_mins",
+      "gain_pct": 4.01
+    },
+    {
+      "feature": "hit_rate_20g",
+      "gain_pct": 3.87
+    },
+    {
+      "feature": "kalshi_ask",
+      "gain_pct": 3.86
+    },
+    {
+      "feature": "stat_code",
+      "gain_pct": 3.69
+    },
+    {
+      "feature": "games_since_return",
+      "gain_pct": 3.38
+    },
+    {
+      "feature": "kalshi_mid",
+      "gain_pct": 3.35
+    }
+  ],
+  "elapsed_s": 75.5
+}
