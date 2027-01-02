@@ -5,6 +5,7 @@ import Agent from './pages/Agent'
 import Game from './pages/Game'
 import Markets from './pages/Markets'
 import Portfolio from './pages/Portfolio'
+import Props from './pages/Props'
 import Settings from './pages/Settings'
 import Timing from './pages/Timing'
 import SoccerBoard from './pages/soccer/SoccerBoard'
@@ -22,6 +23,7 @@ export default function App() {
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<Markets />} />
+          <Route path="props" element={<Props />} />
           <Route path="timing" element={<Timing />} />
           <Route path="game/:id" element={<Game />} />
           <Route path="soccer" element={<SoccerBoard />} />

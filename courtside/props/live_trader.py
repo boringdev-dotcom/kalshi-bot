@@ -519,10 +519,11 @@ def select_best_rung(
 
 
 class SurpriseStarterDB:
-    def __init__(self, path: Path = DEFAULT_TRADER_DB):
-        self.path = path
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(path))
+    def __init__(self, path: Path | str = DEFAULT_TRADER_DB):
+        self.path = Path(path) if str(path) != ":memory:" else Path(":memory:")
+        if str(path) != ":memory:":
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_SQL)
         self.conn.commit()
@@ -687,10 +688,18 @@ class SurpriseStarterDB:
 
 
 class SurpriseStarterTrader:
-    def __init__(self, cfg: PromoConfig, app_cfg: Optional[Config] = None, kalshi: Optional[KalshiClient] = None):
+    def __init__(
+        self,
+        cfg: PromoConfig,
+        app_cfg: Optional[Config] = None,
+        kalshi: Optional[KalshiClient] = None,
+        *,
+        owns_kalshi: Optional[bool] = None,
+    ):
         self.cfg = cfg
         self.app_cfg = app_cfg or get_config()
         self.db = SurpriseStarterDB(cfg.db_path)
+        self._owns_kalshi = (kalshi is None) if owns_kalshi is None else owns_kalshi
         self.kalshi = kalshi or KalshiClient(
             key_id=self.app_cfg.kalshi_api_key_id,
             private_key_pem=self.app_cfg.private_key,
@@ -702,7 +711,8 @@ class SurpriseStarterTrader:
 
     async def aclose(self) -> None:
         await self._http.aclose()
-        await self.kalshi.aclose()
+        if self._owns_kalshi:
+            await self.kalshi.aclose()
         self.db.close()
 
     # -- External Data Fetchers ---------------------------------------------
@@ -990,16 +1000,26 @@ class SurpriseStarterTrader:
 
     # -- Main Scan & Execute Tick -------------------------------------------
 
-    async def scan_and_trade_once(self, *, slate_ymd: Optional[str] = None, ignore_window: bool = False) -> dict[str, Any]:
+    async def scan_and_trade_once(
+        self,
+        *,
+        slate_ymd: Optional[str] = None,
+        ignore_window: bool = False,
+        espn_games: Optional[list[dict[str, Any]]] = None,
+        nba_games: Optional[list[dict[str, Any]]] = None,
+    ) -> dict[str, Any]:
         today = slate_ymd or current_slate_ymd()
         if self._history_slate != today:
             await self.bootstrap_espn_history(today)
 
         now_ts = int(time.time())
-        espn_games, nba_games = await asyncio.gather(
-            self.fetch_espn_scoreboard(today),
-            self.fetch_nba_lineups(today),
-        )
+        if espn_games is None or nba_games is None:
+            fetched_espn, fetched_nba = await asyncio.gather(
+                self.fetch_espn_scoreboard(today),
+                self.fetch_nba_lineups(today),
+            )
+            espn_games = fetched_espn if espn_games is None else espn_games
+            nba_games = fetched_nba if nba_games is None else nba_games
         nba_by_key = {g["game_key"]: g for g in nba_games}
 
         # 1. Manage any active resting Maker orders first (live mode only)

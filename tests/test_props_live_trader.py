@@ -306,3 +306,51 @@ def test_end_to_end_hybrid_maker_then_t5m_fallback_and_settlement(tmp_path: Path
             await trader.aclose()
 
     asyncio.run(_run())
+
+
+def test_props_fastapi_endpoints_and_live_arming_guard(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from courtside.api.app import create_app
+    from courtside.config import Config
+
+    app = create_app(
+        db_path=str(tmp_path / "courtside.db"),
+        start_engine=False,
+        cfg=Config(db_path=str(tmp_path / "courtside.db"), app_password=""),
+    )
+    with TestClient(app) as client:
+        # 1. Default board: safe disabled state, paper mode -> NOT armed
+        r = client.get("/api/props")
+        assert r.status_code == 200
+        b = r.json()
+        assert b["settings"]["enabled"] is False
+        assert b["armed"] is False
+        assert b["settings"]["exec_mode"] == "hybrid"
+        assert b["settings"]["stake_usd"] == 5.0
+
+        # 2. Update settings & enable while still in paper mode -> enabled=True, armed=False!
+        r2 = client.put(
+            "/api/props/settings",
+            json={"enabled": True, "stake_usd": 7.5, "max_per_slate_usd": 40.0, "include_reb": True, "exec_mode": "taker"},
+        )
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["settings"]["enabled"] is True
+        assert b2["settings"]["stake_usd"] == 7.5
+        assert b2["settings"]["include_reb"] is True
+        assert b2["settings"]["exec_mode"] == "taker"
+        assert b2["armed"] is False  # Global trading_mode is still paper!
+
+        # 3. Flip global trading_mode to live on engine -> armed=True!
+        app.state.engine.settings["trading_mode"] = "live"
+        b3 = client.get("/api/props").json()
+        assert b3["armed"] is True
+
+        # 4. Settle & cancel-resting endpoints respond cleanly
+        assert client.post("/api/props/settle").status_code == 200
+        assert client.post("/api/props/cancel-resting").status_code == 200
+
+        # Verify surprise_starter.sqlite was created right next to courtside.db (persistent disk path!)
+        assert (tmp_path / "surprise_starter.sqlite").exists()
+

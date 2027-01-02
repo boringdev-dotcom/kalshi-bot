@@ -29,6 +29,7 @@ from ..domain import SEGMENTS, rung_dict
 from ..events import Hub
 from ..kalshi.client import KalshiError
 from ..ml.record_benchmark import load_benchmarks_payload
+from ..props.desk import PropsDesk
 from ..soccer.desk import SoccerDesk, SoccerTradeError
 
 log = logging.getLogger(__name__)
@@ -102,6 +103,20 @@ class TrainBody(BaseModel):
     episodes: int = Field(ge=1, le=2000)
 
 
+class PropsSettingsPatch(BaseModel):
+    enabled: Optional[bool] = None
+    exec_mode: Optional[str] = Field(None, pattern="^(hybrid|taker|maker)$")
+    include_reb: Optional[bool] = None
+    stake_usd: Optional[float] = Field(None, ge=1, le=500)
+    max_per_player_usd: Optional[float] = Field(None, ge=1, le=1000)
+    max_per_slate_usd: Optional[float] = Field(None, ge=1, le=5000)
+    max_orders_per_slate: Optional[int] = Field(None, ge=1, le=50)
+    min_cash_buffer_usd: Optional[float] = Field(None, ge=0, le=100000)
+    min_ask: Optional[int] = Field(None, ge=10, le=90)
+    max_ask: Optional[int] = Field(None, ge=10, le=95)
+    max_spread: Optional[int] = Field(None, ge=1, le=15)
+
+
 def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Optional[Config] = None) -> FastAPI:
     cfg = cfg or get_config()
     db = DB(db_path or cfg.db_path)
@@ -112,6 +127,7 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
     engine.brain = brain
     soccer = SoccerDesk(cfg, db, engine)
     brain.soccer = soccer
+    props = PropsDesk(cfg, db, engine)
     background: set[asyncio.Task] = set()
 
     def spawn(coro) -> None:
@@ -123,16 +139,19 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
     async def lifespan(_: FastAPI):
         loop_task = asyncio.create_task(engine.run()) if start_engine else None
         soccer_task = asyncio.create_task(soccer.run()) if start_engine else None
+        props_task = asyncio.create_task(props.run()) if start_engine else None
         yield
-        for task in (loop_task, soccer_task):
+        for task in (loop_task, soccer_task, props_task):
             if task:
                 task.cancel()
+        await props.aclose()
         await soccer.aclose()
         await engine.aclose()
 
     app = FastAPI(title="Courtside", lifespan=lifespan)
     app.state.engine = engine
     app.state.soccer = soccer
+    app.state.props = props
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -308,6 +327,27 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
     @app.get("/api/soccer/trades")
     async def soccer_trades(limit: int = 50) -> list[dict[str, Any]]:
         return soccer.trades_api(min(max(limit, 1), 500))
+
+    # ------------------------------------------------------------------- props
+    @app.get("/api/props")
+    async def props_board() -> dict[str, Any]:
+        return props.board()
+
+    @app.put("/api/props/settings")
+    async def props_settings(patch: PropsSettingsPatch) -> dict[str, Any]:
+        return await props.update_settings(patch.model_dump(exclude_none=True))
+
+    @app.post("/api/props/scan")
+    async def props_scan() -> dict[str, Any]:
+        return await props.scan_now()
+
+    @app.post("/api/props/settle")
+    async def props_settle() -> dict[str, Any]:
+        return await props.settle_now()
+
+    @app.post("/api/props/cancel-resting")
+    async def props_cancel_resting() -> dict[str, Any]:
+        return await props.cancel_resting()
 
     # ---------------------------------------------------------------- playbook
     @app.get("/api/playbook")
