@@ -5,11 +5,10 @@ import { Link } from 'react-router-dom'
 import MarketHeader from '../components/MarketHeader'
 import { Badge, Button, Card, Dialog, Disclosure, Empty, Segmented, Skeleton, Stat, type Tone } from '../components/ui'
 import { money, pnlColor, relTime } from '../format'
-import { propsApi, usePropsBoard, type PropsBoard, type PropsOrderRow } from '../props'
+import { propName, propsApi, usePropsBoard, type PropsBoard, type PropsOrderRow } from '../props'
 import { useStore } from '../store'
 import { formatLimit } from './settings/controls'
 
-const stats: Record<string, string> = { pts: 'points', tpm: 'threes', reb: 'rebounds' }
 const statusTone: Record<string, Tone> = {
   filled: 'mint',
   resting: 'peri',
@@ -17,7 +16,6 @@ const statusTone: Record<string, Tone> = {
   failed: 'coral',
   rejected: 'coral',
 }
-const propName = (stat: string, strike: number) => `${Math.ceil(strike)}+ ${stats[stat] ?? stat}`
 const date = (ymd: string) => ymd.replace(/^(\d{4})(\d{2})(\d{2})$/, '$2/$3/$1')
 
 const explanations: Record<string, string> = {

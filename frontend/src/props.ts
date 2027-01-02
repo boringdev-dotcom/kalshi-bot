@@ -3,6 +3,9 @@ import { ApiError } from './api'
 
 export type PropsExecMode = 'hybrid' | 'taker' | 'maker'
 
+const stats: Record<string, string> = { pts: 'points', tpm: 'threes', reb: 'rebounds' }
+export const propName = (stat: string, strike: number) => `${Math.ceil(strike)}+ ${stats[stat] ?? stat}`
+
 export interface PropsSettings {
   enabled: boolean
   exec_mode: PropsExecMode
@@ -73,16 +76,37 @@ export interface PropsCandidate {
   action: string
 }
 
-export interface PropsOrderRow {
+export interface PropFill {
   id: number
-  slate_ymd: string
   game_key: string
-  team: string
-  opp: string
   player_name: string
   stat_kind: string
-  ticker: string
   strike: number
+  target_contracts: number
+  filled_contracts: number
+  avg_fill_cents: number
+  fees_usd: number
+  cost_usd: number
+  created_ts: number
+  updated_ts: number
+  market_result: string | null
+  realized_pnl_usd: number | null
+}
+
+export interface PropPortfolio {
+  positions: PropFill[]
+  wins: number
+  losses: number
+  voids: number
+  pnl_total: number
+  exposure: number
+}
+
+export interface PropsOrderRow extends PropFill {
+  slate_ymd: string
+  team: string
+  opp: string
+  ticker: string
   starter_promo: number
   starts_10: number
   prior_games: number
@@ -92,15 +116,8 @@ export interface PropsOrderRow {
   limit_cents: number
   initial_ask_cents: number
   initial_bid_cents: number
-  target_contracts: number
-  filled_contracts: number
-  avg_fill_cents: number
-  fees_usd: number
-  cost_usd: number
   order_id: string | null
   fallback_order_id: string | null
-  market_result: string | null
-  realized_pnl_usd: number | null
   note: string
 }
 

@@ -13,7 +13,7 @@ import { WatchPill } from './Watch'
 import { Badge, Button, Dialog, SimTag } from './ui'
 
 type Holding = Position | SPosition
-type Group = { title?: string; summary?: string } & (
+type Group = { title?: string; summary?: string; readOnly?: boolean } & (
   | { positions: Position[]; rungs?: LadderRung[]; reload?: never }
   | { positions: SPosition[]; rungs?: never; reload: () => Promise<void> }
 )
@@ -128,7 +128,7 @@ function SellDialog({
   )
 }
 
-export default function Positions({ positions, rungs, title, summary, reload }: Group) {
+export default function Positions({ positions, rungs, title, summary, reload, readOnly = false }: Group) {
   const [sellingId, setSellingId] = useState<number | null>(null)
   const upsert = useStore((s) => s.upsertPosition)
   const toast = useStore((s) => s.toast)
@@ -166,7 +166,7 @@ export default function Positions({ positions, rungs, title, summary, reload }: 
                 <div className="break-words text-sm font-semibold text-white">
                   {label}{' '}
                   {portfolio &&
-                    (linked ? (
+                    (linked && !readOnly ? (
                       <Link to={route} className="inline-block font-normal text-mute hover:text-accent">
                         · {event} ↗
                       </Link>
@@ -197,7 +197,7 @@ export default function Positions({ positions, rungs, title, summary, reload }: 
                     {p.risk.flags[0] ?? (p.risk.level === 'high' ? 'High risk' : 'Caution')}
                   </div>
                 )}
-                {(!nba || p.opened_by === 'user') && (
+                {!readOnly && (!nba || p.opened_by === 'user') && (
                   <div className="mt-2">
                     <WatchPill on={p.watch} note={p.watch_note} onChange={(on) => watch(p, on)} />
                   </div>
@@ -213,21 +213,25 @@ export default function Positions({ positions, rungs, title, summary, reload }: 
                   <div className="text-sm font-semibold text-white">{money(p.value)}</div>
                   <div className={clsx('text-xs', pnlColor(p.pnl))}>{money(p.pnl, { sign: true })}</div>
                 </div>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={!nba && !p.can_sell}
-                  title={!nba && !p.can_sell ? 'No current bid' : undefined}
-                  onClick={() => setSellingId(p.id)}
-                >
-                  Sell
-                </Button>
+                {!readOnly && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={!nba && !p.can_sell}
+                    title={!nba && !p.can_sell ? 'No current bid' : undefined}
+                    onClick={() => setSellingId(p.id)}
+                  >
+                    Sell
+                  </Button>
+                )}
               </div>
             </li>
           )
         })}
       </ul>
-      {selling && <SellDialog position={selling} rungs={rungs} reload={reload} onClose={() => setSellingId(null)} />}
+      {!readOnly && selling && (
+        <SellDialog position={selling} rungs={rungs} reload={reload} onClose={() => setSellingId(null)} />
+      )}
     </section>
   )
 }

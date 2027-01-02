@@ -100,7 +100,7 @@ function Help() {
         onClick={() => setOpen(true)}
         aria-label="How Courtside works"
         title="How Courtside works"
-        className="icon-button -mr-2"
+        className="icon-button"
       >
         <CircleHelp size={19} />
       </button>
@@ -123,8 +123,8 @@ function Help() {
           </div>
           <div>
             <h3 className="mb-1 text-sm font-semibold text-white">Manage your orders</h3>
-            Portfolio shows NBA and soccer positions and results. Player props has a separate order list and budget. Use
-            Settings to manage limits for each agent.
+            Portfolio combines live NBA games and filled player props. Use the filter to see either one or soccer.
+            Settled P&amp;L includes closed trades. The chart tracks the whole account.
           </div>
           <div className="hidden border-t border-hair pt-4 md:block">
             <h3 className="mb-3 text-sm font-semibold text-white">Keyboard shortcuts</h3>
@@ -190,7 +190,7 @@ function TopNav() {
       <div className="frame flex h-[60px] items-center gap-3 md:h-[72px]">
         <Logo />
         <Navigation />
-        <div className="ml-auto flex items-center gap-1 lg:gap-3">
+        <div className="-mr-2 ml-auto flex items-center gap-1 lg:gap-3">
           <Mode />
           <Help />
         </div>

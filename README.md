@@ -55,7 +55,7 @@ The Odds API bills one credit per market per request. The feed asks for the full
 Courtside has four main sections. The trading mode stays visible in the header. Open **How Courtside works** with the question mark for a quick tour and desktop shortcuts.
 
 - **Markets** — Choose NBA games, Player props or Soccer. Open a game, pick a period and a market, then select a price. The order form shows estimated cost, potential profit and amount at risk. Live orders require a separate review and confirmation.
-- **Portfolio** — Check account value, manage open positions and review trade history. Soccer keeps a separate paper balance. Player prop orders are linked from here.
+- **Portfolio** — See settled P&L, wins and losses, open positions and history for **Games + props**. Filter to NBA games, Player props or Soccer. The live account chart covers the whole account. Paper results stay separate, with **View live results** for a read-only look at existing live trades.
 - **Agent** — Start or pause the NBA agent, read its activity or open Chat. **More tools** contains Analytics, Memory, Learning and Benchmarks.
 - **Settings** — Choose paper or live trading, select the NBA data source and edit limits. Under **Automation**, configure the NBA agent and player props separately. Open **Connections** for service status.
 

@@ -1,5 +1,6 @@
 import type {
   AnalyticsPayload,
+  Account,
   AppState,
   BenchmarksPayload,
   ChatEvent,
@@ -19,6 +20,12 @@ import type {
   TrainResult,
 } from './types'
 import type { Book } from './book'
+import type { PropFill, PropPortfolio } from './props'
+import type { STrade } from './soccer'
+
+export type PortfolioScope = 'all' | 'games' | 'props' | 'soccer'
+export type HistoryEntry = Trade | PropFill | STrade
+export type PortfolioResults = Pick<Account, 'wins' | 'losses' | 'pnl_total' | 'exposure'>
 
 /** The agent's favourite bets on one game or match (85-90% confidence, priced below it). */
 export interface FavPick {
@@ -117,6 +124,9 @@ export const api = {
   /** Kalshi's order book for one market (any sport). */
   book: (ticker: string) => req<Book>(`/book/${encodeURIComponent(ticker)}`),
   trades: (limit = 100) => req<Trade[]>(`/trades${qs({ limit })}`),
+  portfolio: () => req<{ props: PropPortfolio; live_games: PortfolioResults | null }>('/portfolio'),
+  portfolioHistory: (scope: PortfolioScope | 'agent' | 'user', offset: number, limit: number, liveOnly: boolean) =>
+    req<{ items: HistoryEntry[]; has_more: boolean }>(`/portfolio/history${qs({ scope, offset, limit, live_only: liveOnly ? 1 : undefined })}`),
   decisions: (limit = 100, gameId?: string) => req<Decision[]>(`/decisions${qs({ limit, game_id: gameId })}`),
   placeOrder: (order: OrderRequest) => req<Position>('/orders', json('POST', order)),
 

@@ -15,6 +15,8 @@ All shapes are defined in [`frontend/src/types.ts`](../frontend/src/types.ts).
 | GET | `/api/games/{id}` | | `GameDetail` (includes quarter totals and spreads, the game chart `timeline`, per-quarter `quarter_timelines`, and `players`: every player's line with who is on the floor) |
 | GET | `/api/positions` | | `Position[]` |
 | POST | `/api/positions/{id}/close` | | `Trade` |
+| GET | `/api/portfolio` | | Open filled player props and all-time settled results. In paper mode also returns live game totals for read-only viewing. |
+| GET | `/api/portfolio/history?scope=all&offset=0&limit=25` | | `{ items, has_more }` in closing order, newest first. Scopes are `all` (NBA games and, for live trading, props), `games`, `props`, `agent`, `user` and `soccer`. Use `live_only=true` to view live NBA results from paper mode. |
 | GET | `/api/trades?limit=100` | | `Trade[]` (newest first) |
 | GET | `/api/decisions?limit=100&game_id=` | | `Decision[]` (newest first) |
 | POST | `/api/orders` | `OrderRequest` (any ticker: game total, quarter total or quarter spread) | `Position` |

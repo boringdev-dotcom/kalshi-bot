@@ -47,7 +47,7 @@ Use sentence case and Inter with tabular figures (`num`) for numbers.
 | `/props` | Player prop scanner, lineups, candidates and orders. |
 | `/soccer` | Separate soccer account, league filter and matches by state and date. |
 | `/soccer/:id` | Score, match period, market type, prices, positions and match details. |
-| `/portfolio` | Account value, performance chart, open positions and history. |
+| `/portfolio` | Combined NBA game and player prop results. One filter controls P&L, record, positions and history. The account chart is separate and folds on phones. |
 | `/agent` | Agent status, Activity and Chat. More tools opens Analytics, Memory, Learning or Benchmarks. |
 | `/settings` | Trading mode, NBA data, agent limits, automation and connections. |
 | `/settings?section=agent` | NBA agent decisions and trading rules. |

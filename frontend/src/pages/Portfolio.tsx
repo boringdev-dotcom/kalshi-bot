@@ -1,17 +1,18 @@
-import { usePoll } from '../usePoll'
-import { AnimatePresence, motion } from 'framer-motion'
 import clsx from 'clsx'
-import { Briefcase, ChevronDown, ChevronRight, History } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Briefcase, ChevronDown, ChevronRight } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Area, AreaChart, ResponsiveContainer, Tooltip, YAxis } from 'recharts'
-import { api, type AccountHistory } from '../api'
-import { Badge, Empty, Select, SimTag, Skeleton, Tabs, Ticker } from '../components/ui'
+import { api, type AccountHistory, type PortfolioResults, type PortfolioScope } from '../api'
 import Positions from '../components/Positions'
-import { cents, money, pnlColor, segmentLabel, shortDate, tradeLabel } from '../format'
-import { soccerApi, type STrade } from '../soccer'
+import { Empty, Segmented, Select, Skeleton, Tabs, Ticker } from '../components/ui'
+import { money, pnlColor, shortDate } from '../format'
+import { useMediaQuery } from '../lib'
+import { soccerApi } from '../soccer'
 import { useStore } from '../store'
-import type { Trade } from '../types'
+import { usePoll } from '../usePoll'
+import PropPositions from './portfolio/PropPositions'
+import TradeHistory from './portfolio/TradeHistory'
 
 const GREEN = '#51d8a2'
 const RED = '#ff7b7e'
@@ -76,9 +77,10 @@ function sinceFor(r: Range): string | undefined {
 }
 
 /** Account changes exclude deposits and withdrawals. */
-function useAccountHistory(range: Range, book: string, refresh: number) {
+function useAccountHistory(range: Range, book: string, refresh: number, visible: boolean) {
   const [data, setData] = useState<{ range: Range; book: string; h: AccountHistory | null } | null>(null)
   useEffect(() => {
+    if (!visible) return
     let alive = true
     const load = () =>
       api
@@ -91,7 +93,7 @@ function useAccountHistory(range: Range, book: string, refresh: number) {
       alive = false
       window.clearInterval(t)
     }
-  }, [range, book, refresh])
+  }, [range, book, refresh, visible])
   return data?.range === range && data.book === book ? data.h : undefined
 }
 
@@ -115,7 +117,7 @@ function RangeChange({ h }: { h: AccountHistory }) {
 }
 
 function AccountChart({ h, range }: { h: AccountHistory | null | undefined; range: Range }) {
-  if (h === undefined) return <Skeleton className="mt-4 h-24 w-full" />
+  if (h === undefined) return <Skeleton className="mt-3 h-20 w-full" />
   if (!h || h.points.length < 2)
     return (
       <p className="hint mt-4 flex h-16 items-center justify-center rounded-xl bg-ink-950/50">
@@ -127,7 +129,7 @@ function AccountChart({ h, range }: { h: AccountHistory | null | undefined; rang
     range === '1D' ? new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : shortDate(ts)
   return (
     <div className="mt-3">
-      <div className="h-24 sm:h-32">
+      <div className="h-20">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={h.points} margin={{ top: 6, right: 0, bottom: 4, left: 0 }}>
             <defs>
@@ -158,172 +160,9 @@ function AccountChart({ h, range }: { h: AccountHistory | null | undefined; rang
   )
 }
 
-const who = (by: 'agent' | 'user') => (by === 'agent' ? 'Agent' : 'You')
-
-function outcome(t: Trade | STrade): { text: string; className: string } {
-  switch (t.exit_reason) {
-    case 'settled_win':
-      return { text: 'Won', className: 'text-mint' }
-    case 'settled_loss':
-      return { text: 'Lost', className: 'text-coral' }
-    case 'take_profit':
-      return { text: 'Took profit', className: 'text-mint' }
-    case 'manual':
-      return { text: 'Closed by you', className: 'text-mute' }
-    case 'sold_on_kalshi':
-      return { text: 'Sold on Kalshi', className: 'text-mute' }
-    default: {
-      if (!('opened_by' in t)) return { text: 'Sold early', className: 'text-mute' }
-      const who = t.opened_by === 'user' ? 'Agent sold it' : 'Sold early' // your bet, sold because you had it watched
-      if (t.exit_verdict === 'saved') return { text: `${who}: avoided a loss`, className: 'text-mint' }
-      if (t.exit_verdict === 'shaken_out') return { text: `${who}: would have won`, className: 'text-gold' }
-      return { text: who, className: 'text-mute' }
-    }
-  }
-}
-
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <div className="text-[11px] text-dim">{label}</div>
-      <div className="num text-[13px] text-slate-200">{children}</div>
-    </div>
-  )
-}
-
-function TradeRow({ t }: { t: Trade | STrade }) {
-  const [open, setOpen] = useState(false)
-  const o = outcome(t)
-  const nba = 'game_label' in t
-  const settled = !nba
-    ? null
-    : t.final_total == null
-      ? 'Game not finished'
-      : t.kind === 'spread'
-        ? `${t.team ?? 'Backed team'} ${t.final_total > 0 ? `+${t.final_total}` : t.final_total} in ${segmentLabel(t.segment)}`
-        : `${t.final_total} points`
-  return (
-    <li className="border-b border-hair last:border-b-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-4 rounded-xl px-1 py-3.5 text-left transition-colors hover:bg-white/[0.035]"
-      >
-        <span className="min-w-0 flex-1">
-          <span className="block break-words text-sm font-semibold text-white">
-            {nba ? tradeLabel(t) : t.label}{' '}
-            <span className="font-normal text-mute">· {nba ? t.game_label : t.match_label}</span>
-          </span>
-          <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-dim">
-            <span className={o.className}>{o.text}</span>
-            <span>·</span>
-            <span>{nba ? who(t.opened_by) : 'Soccer'}</span>
-            <span>·</span>
-            <span>{shortDate(t.closed_at)}</span>
-            {nba && t.simulated ? <SimTag /> : t.mode === 'paper' && <Badge>Paper</Badge>}
-            {t.mode === 'live' && <Badge tone="coral">Live</Badge>}
-          </span>
-        </span>
-        <span className={clsx('num shrink-0 text-sm font-semibold', pnlColor(t.pnl))}>{money(t.pnl, { sign: true })}</span>
-        <ChevronDown size={15} className={clsx('shrink-0 text-dim transition-transform', open && 'rotate-180')} />
-      </button>
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            className="overflow-hidden"
-          >
-            <div className="mb-3 grid grid-cols-2 gap-x-6 gap-y-3 rounded-xl bg-ink-800 px-4 py-3 sm:grid-cols-4">
-              <Fact label="Bought at → sold at">
-                {cents(t.entry_price)} → {cents(t.exit_price)}
-              </Fact>
-              <Fact label="Cost">
-                {money(t.cost)} for {t.contracts}
-              </Fact>
-              {nba ? (
-                <>
-                  <Fact label="Settled on">{settled}</Fact>
-                  <Fact label="If held to the end">
-                    {t.counterfactual_pnl == null ? (
-                      'Waiting for the final'
-                    ) : (
-                      <span className={pnlColor(t.counterfactual_pnl)}>{money(t.counterfactual_pnl, { sign: true })}</span>
-                    )}
-                  </Fact>
-                </>
-              ) : (
-                <>
-                  <Fact label="League">{t.league.toUpperCase()}</Fact>
-                  <Fact label="Period">{t.segment === '1h' ? 'First half' : 'Full match'}</Fact>
-                </>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </li>
-  )
-}
-
-/* ───────────────────────── Page ───────────────────────── */
-
-type Filter = 'all' | 'agent' | 'user' | 'soccer'
-
-function TradeHistory({ mode }: { mode: string }) {
-  const trades = useStore((s) => s.trades)
-  const [filter, setFilter] = useState<Filter>('all')
-  const { data, error } = usePoll(() => soccerApi.trades(100), 15_000, mode)
-  const rows = useMemo(() => {
-    if (filter === 'soccer') return data ?? []
-    if (filter !== 'all') return trades.filter((t) => t.opened_by === filter)
-    return [...trades, ...(data ?? [])].sort((a, b) => Date.parse(b.closed_at) - Date.parse(a.closed_at))
-  }, [trades, data, filter])
-  return (
-    <section className="surface inset pb-1 pt-4 sm:pt-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="h-section">Recent trades</h2>
-        <Select aria-label="Filter trades" value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
-          <option value="all">All trades</option>
-          <option value="agent">NBA · Agent</option>
-          <option value="user">NBA · You</option>
-          <option value="soccer">Soccer</option>
-        </Select>
-      </div>
-      {error && (filter === 'all' || filter === 'soccer') && (
-        <p className="hint my-3 text-gold">Soccer history is unavailable.</p>
-      )}
-      {rows.length > 0 ? (
-        <ul className="mt-2">
-          {rows.map((t) => (
-            <TradeRow key={('game_label' in t ? 'nba' : 'soccer') + t.id} t={t} />
-          ))}
-        </ul>
-      ) : !data && !error && (filter === 'all' || filter === 'soccer') ? (
-        <Skeleton className="my-4 h-20" />
-      ) : (
-        <Empty
-          icon={<History size={18} />}
-          title="No finished trades here yet"
-          body="Closed and settled positions will appear here."
-        />
-      )}
-    </section>
-  )
-}
-
-export default function Portfolio() {
-  const { account, settings } = useStore((s) => s.app)!
-  const positions = useStore((s) => s.positions)
+function AccountValue({ book }: { book: string }) {
+  const account = useStore((s) => s.app!.account)
   const tradeTick = useStore((s) => s.tradeTick)
-  const [tab, setTab] = useState<'open' | 'history'>('open')
-  const live = settings.trading_mode === 'live'
-  const practice = settings.data_source === 'sim'
-  const book = live ? 'live' : practice ? 'sim' : 'paper'
-  const { data: soccer, error, reload } = usePoll(soccerApi.board, 10_000, book)
   const [range, setRangeState] = useState<Range>(() => {
     try {
       const r = localStorage.getItem(RANGE_KEY) as Range | null
@@ -340,38 +179,52 @@ export default function Portfolio() {
       // the choice just won't be remembered
     }
   }
-  const history = useAccountHistory(range, book, tradeTick)
-  const total = positions.length + (soccer?.positions.length ?? 0)
-  const stats = [
-    ['Available cash', money(account.cash)],
-    ['NBA at risk', money(account.exposure)],
-    ['NBA record', `${account.wins}W · ${account.losses}L`],
-    ['NBA settled P&L', money(account.pnl_total, { sign: true }), pnlColor(account.pnl_total)],
-  ]
-
+  const wide = useMediaQuery('(min-width: 768px)')
+  const [expanded, setExpanded] = useState(false)
+  const visible = wide || expanded
+  const history = useAccountHistory(range, book, tradeTick, visible)
+  const label = book === 'live' ? 'Kalshi account value' : book === 'sim' ? 'NBA practice value' : 'NBA paper value'
   return (
-    <div className="page">
-      <div className="page-head">
-        <h1 className="h-page">Portfolio</h1>
-        <Link to="/props" className="text-link">
-          Player prop orders <ChevronRight size={14} />
-        </Link>
-      </div>
-      <section className="surface grid md:grid-cols-[1.8fr_1fr]">
-        <div className="min-w-0 p-4 sm:p-6">
+    <div className="inset min-w-0 border-t border-hair md:border-l md:border-t-0 md:py-5">
+      {!wide && (
+        <button
+          className="flex w-full items-center justify-between gap-2 py-3.5 text-left"
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <span className="min-w-0">
+            <span className="block text-xs text-mute">{label}</span>
+            <span className="num mt-1 block break-words font-semibold text-white">{money(account.equity)}</span>
+          </span>
+          <span className="min-w-0">
+            <span className="block text-xs text-mute">Available cash</span>
+            <span className="num mt-1 block break-words font-semibold text-white">{money(account.cash)}</span>
+          </span>
+          <span className="sr-only">Account chart</span>
+          <ChevronDown className={clsx('shrink-0 text-mute transition-transform', expanded && 'rotate-180')} size={16} />
+        </button>
+      )}
+      {visible && (
+        <div className="max-md:pb-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <h2 className="label">
-                {live ? 'Kalshi account value' : practice ? 'NBA practice value' : 'NBA paper value'}
-              </h2>
-              <div className="mt-1 text-[28px] font-semibold leading-tight tracking-tight text-white sm:text-4xl">
-                <Ticker value={account.equity} format={(n) => money(n)} flash={false} />
+            <div className="min-w-0 flex-1">
+              {wide && <h2 className="label">{label}</h2>}
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                {wide && (
+                  <Ticker
+                    value={account.equity}
+                    format={money}
+                    flash={false}
+                    className="break-words text-xl font-semibold tracking-tight text-white"
+                  />
+                )}
+                {history && (
+                  <div className="text-xs">
+                    <RangeChange h={history} />
+                  </div>
+                )}
               </div>
-              {history && (
-                <div className="mt-1 text-[13px]">
-                  <RangeChange h={history} />
-                </div>
-              )}
             </div>
             <Select aria-label="Chart range" value={range} onChange={(e) => setRange(e.target.value as Range)}>
               {RANGES.map((r) => (
@@ -382,54 +235,213 @@ export default function Portfolio() {
             </Select>
           </div>
           <AccountChart h={history} range={range} />
-        </div>
-        <dl className="grid grid-cols-2 gap-4 border-t border-hair p-4 sm:p-6 md:block md:divide-y md:divide-hair md:self-center md:border-l md:border-t-0 md:py-1">
-          {stats.map(([label, value, color]) => (
-            <div
-              key={label}
-              className="flex flex-col gap-x-3 gap-y-1 md:flex-row md:flex-wrap md:items-baseline md:justify-between md:py-4"
-            >
-              <dt className="label">{label}</dt>
-              <dd className={clsx('num text-base font-semibold', color || 'text-white')}>{value}</dd>
+          {wide && (
+            <div className="hint mt-2">
+              Available cash <span className="num ml-1 font-medium text-white">{money(account.cash)}</span>
             </div>
-          ))}
-        </dl>
-      </section>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
 
-      <Tabs
+const markets: { value: PortfolioScope; label: string }[] = [
+  { value: 'all', label: 'Games + props' },
+  { value: 'games', label: 'NBA games' },
+  { value: 'props', label: 'Player props' },
+  { value: 'soccer', label: 'Soccer' },
+]
+
+function Summary({ results, count }: { results: PortfolioResults | null; count: number }) {
+  return (
+    <div className="flex min-w-0 flex-col justify-center gap-5 p-4 sm:gap-7 sm:p-6">
+      <div>
+        <h2 className="label">All-time settled P&amp;L</h2>
+        <div
+          className={clsx(
+            'num mt-1 break-words text-[32px] font-semibold leading-tight tracking-tight sm:text-[38px]',
+            pnlColor(results?.pnl_total),
+          )}
+        >
+          {money(results?.pnl_total, { sign: true })}
+        </div>
+      </div>
+      <dl className="grid grid-cols-[1.15fr_1fr_auto] gap-2 border-t border-hair pt-4 sm:gap-4 sm:pt-5">
+        <div className="min-w-0">
+          <dt className="text-xs text-mute sm:text-[13px]">Wins / losses</dt>
+          <dd className="num mt-1.5 break-words text-[15px] font-semibold text-white sm:text-lg">
+            {results ? `${results.wins}W · ${results.losses}L` : '—'}
+          </dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-xs text-mute sm:text-[13px]">
+            Open<span className="max-[479px]:sr-only md:max-lg:sr-only"> positions</span>
+          </dt>
+          <dd className="num mt-1.5 text-[15px] font-semibold text-white sm:text-lg">{results ? count : '—'}</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-xs text-mute sm:text-[13px]">At risk</dt>
+          <dd className="num mt-1.5 break-words text-[15px] font-semibold text-white sm:text-lg">
+            {money(results?.exposure)}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  )
+}
+
+// Never sum account balances. A filter changes settled results and held cost only.
+function nbaResults(
+  scope: PortfolioScope,
+  live: boolean,
+  games: PortfolioResults | null | undefined,
+  props: PortfolioResults | undefined,
+): PortfolioResults | null {
+  if (scope === 'props') return props ?? null
+  if (scope === 'games' || !live) return games ?? null
+  if (!games || !props) return null
+  return {
+    pnl_total: games.pnl_total + props.pnl_total,
+    wins: games.wins + props.wins,
+    losses: games.losses + props.losses,
+    exposure: games.exposure + props.exposure,
+  }
+}
+
+export default function Portfolio() {
+  const { account, settings } = useStore((s) => s.app)!
+  const positions = useStore((s) => s.positions)
+  const [params, setParams] = useSearchParams()
+  const scope = markets.find((m) => m.value === params.get('market'))?.value ?? 'all'
+  const tab = params.get('tab') === 'history' ? 'history' : 'open'
+  const live = settings.trading_mode === 'live'
+  const practice = settings.data_source === 'sim'
+  const book = live ? 'live' : practice ? 'sim' : 'paper'
+  const soccer = scope === 'soccer'
+  // This changes only the displayed ledger. Never switch the trading mode to inspect live results.
+  const readOnly = !live && !soccer && params.get('view') === 'live'
+  const select = (market: PortfolioScope, view = tab, inspectLive = readOnly) => {
+    const next = new URLSearchParams()
+    if (market !== 'all') next.set('market', market)
+    if (view === 'history') next.set('tab', view)
+    if (inspectLive && market !== 'soccer') next.set('view', 'live')
+    setParams(next, { replace: true })
+  }
+
+  const games = scope === 'all' || scope === 'games'
+  const props = scope === 'props' || (scope === 'all' && (live || readOnly))
+  const nba = usePoll(api.portfolio, 10_000, book)
+  const matches = usePoll(soccerApi.board, 10_000, book)
+  const fills = nba.data?.props
+  const liveGames = nba.data?.live_games
+  const gamePositions = games
+    ? positions.filter((p) =>
+        live || readOnly ? p.mode === 'live' : p.mode === 'paper' && Boolean(p.simulated) === practice,
+      )
+    : []
+  const propPositions = props ? (fills?.positions ?? []) : []
+  const soccerPositions = soccer ? (matches.data?.positions ?? []) : []
+  const total = gamePositions.length + propPositions.length + soccerPositions.length
+  const results = soccer
+    ? (matches.data?.account ?? null)
+    : nbaResults(scope, live || readOnly, readOnly ? liveGames : account, fills)
+  const showChart = !readOnly && (live || games)
+  const source = soccer ? matches : props || readOnly ? nba : null
+  const marketName = soccer ? 'soccer' : scope === 'props' ? 'player prop' : 'NBA'
+  const hasLive =
+    positions.some((p) => p.mode === 'live') ||
+    !!(liveGames?.wins || liveGames?.losses || fills?.positions.length || fills?.wins || fills?.losses || fills?.voids)
+  const browse = soccer ? '/soccer' : scope === 'props' ? '/props' : '/'
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h1 className="h-page">Portfolio</h1>
+        <div className="hidden sm:block">
+          <Segmented<PortfolioScope> id="portfolio-market" value={scope} options={markets} onChange={(v) => select(v)} />
+        </div>
+        <Select
+          className="sm:hidden"
+          aria-label="Portfolio filter"
+          value={scope}
+          onChange={(e) => select(e.target.value as PortfolioScope)}
+        >
+          {markets.map(({ value, label }) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <section className={clsx('surface grid', showChart && 'md:grid-cols-[1fr_1.1fr]')} aria-label="Portfolio overview">
+        <Summary results={results} count={total} />
+        {showChart && <AccountValue book={book} />}
+        {soccer && !live && matches.data && (
+          <div className="inset hint border-t border-hair py-3">Soccer paper cash · {money(matches.data.account.cash)}</div>
+        )}
+      </section>
+      {!live && !soccer && (
+        <div className="hint mt-2 flex flex-wrap items-center gap-x-2">
+          {readOnly ? (
+            <>
+              <span>Live results · View only. Trading remains on paper.</span>
+              <button className="text-link !text-accent" onClick={() => select('all', tab, false)}>
+                Back to paper
+              </button>
+            </>
+          ) : (
+            <>
+              {scope === 'all' && <span>Paper results include NBA games only. Player props trade live.</span>}
+              {scope === 'props' && <span>Live player prop results. Paper scans don’t place orders.</span>}
+              {hasLive && (
+                <button className="text-link !text-accent" onClick={() => select('all', tab, true)}>
+                  View live results
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {source?.error && (
+        <p role="alert" className="hint mt-3 text-gold">
+          {soccer ? 'Soccer' : readOnly ? 'Live portfolio' : 'Player prop'} data{' '}
+          {source.data ? 'may be out of date.' : 'is unavailable.'}{' '}
+          <button className="underline" onClick={source.reload}>
+            Retry
+          </button>
+        </p>
+      )}
+      <Tabs<'open' | 'history'>
         id="positions"
         value={tab}
-        onChange={setTab}
-        className="mb-4 mt-5 sm:mt-7"
+        onChange={(v) => select(scope, v)}
+        className="mb-4 mt-3 sm:mt-5"
         tabs={[
-          { value: 'open', label: 'Open positions', count: total },
+          { value: 'open', label: 'Open positions' },
           { value: 'history', label: 'History' },
         ]}
       />
       {tab === 'history' ? (
-        <TradeHistory mode={settings.trading_mode} />
+        <TradeHistory key={book + scope + readOnly} scope={scope} liveOnly={readOnly} />
       ) : (
         <div className="space-y-4">
-          <Positions title="NBA" positions={positions} />
-          {soccer && soccer.positions.length > 0 && (
-            <Positions
-              title="Soccer"
-              positions={soccer.positions}
-              reload={reload}
-              summary={`${soccer.account.mode === 'paper' ? money(soccer.account.cash) + ' paper cash · ' : ''}${money(soccer.account.exposure)} at risk`}
-            />
-          )}
-          {error && <p className="hint text-gold">Soccer positions could not be updated.</p>}
-          {!soccer && !error && !positions.length && <Skeleton className="h-36 w-full" />}
-          {total === 0 && (soccer || error) && (
+          <Positions title="NBA games" positions={gamePositions} readOnly={readOnly} />
+          <PropPositions positions={propPositions} />
+          <Positions title="Soccer" positions={soccerPositions} reload={matches.reload} />
+          {!results && !source?.error && <Skeleton className="h-28" />}
+          {results && total === 0 && (
             <Empty
               className="surface"
               icon={<Briefcase size={18} />}
-              title={error ? 'No open NBA positions' : 'No open positions'}
-              body="Open NBA and soccer positions appear here."
+              title={`No open ${marketName} positions`}
+              body={
+                scope === 'props'
+                  ? 'Filled player props appear here until they settle.'
+                  : 'Your open positions will appear here.'
+              }
               action={
-                <Link to="/" className="text-link text-accent">
-                  Browse markets <ChevronRight size={14} />
+                <Link to={browse} className="text-link">
+                  {scope === 'props' ? 'View prop orders' : 'Browse markets'} <ChevronRight size={14} />
                 </Link>
               }
             />

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from ..agent.brain import Brain
 from .analytics import load_analytics_payload
 from .auth import COOKIE, Auth
+from .portfolio import HistoryScope, live_game_results, prop_portfolio, trade_history
 from ..agent.engine import Engine, TradeError
 from ..agent.playbook import STRATEGIES
 from ..agent.policy import sell_floor
@@ -261,6 +262,20 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
     @app.get("/api/trades")
     async def get_trades(limit: int = 100) -> list[dict[str, Any]]:
         return engine.trades_api(min(max(limit, 1), 500))
+
+    @app.get("/api/portfolio")
+    async def get_portfolio() -> dict[str, Any]:
+        return {
+            "props": prop_portfolio(props),
+            "live_games": live_game_results(engine) if engine.book != "live" else None,
+        }
+
+    @app.get("/api/portfolio/history")
+    async def get_portfolio_history(
+        scope: HistoryScope = "all", offset: int = Query(0, ge=0), limit: int = Query(25, ge=1, le=100),
+        live_only: bool = False,
+    ) -> dict[str, Any]:
+        return trade_history(engine, props, soccer, scope, offset, limit, live_only)
 
     @app.get("/api/decisions")
     async def get_decisions(limit: int = 100, game_id: Optional[str] = None) -> list[dict[str, Any]]:
