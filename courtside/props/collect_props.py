@@ -414,6 +414,34 @@ async def _sync_espn_boxscores(
     return added, game_lookup
 
 
+def _find_lineup_shock_pairs(conn: sqlite3.Connection, min_abs_promo: float = 0.5) -> set[tuple[str, str]]:
+    """Chronologically identify `(espn_id, norm_name)` pairs with `|is_starter - starter_rate_10g| >= min_abs_promo`."""
+    from collections import defaultdict, deque
+
+    games = conn.execute("SELECT espn_id FROM boxscore_games ORDER BY start_ts ASC, espn_id ASC").fetchall()
+    pb = conn.execute("SELECT espn_id, player_id, norm_name, starter, dnp, mins FROM player_boxscores").fetchall()
+    by_g: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
+    for row in pb:
+        by_g[row[0]].append(row)
+
+    st_hist: dict[str, deque[float]] = defaultdict(lambda: deque(maxlen=10))
+    shock_pairs: set[tuple[str, str]] = set()
+    for (eid,) in games:
+        g_rows = by_g.get(eid) or []
+        for _, pid, norm, starter, dnp, mins in g_rows:
+            if dnp or float(mins) <= 0.0:
+                continue
+            q = st_hist.get(pid)
+            if q and len(q) >= 3:
+                rate = sum(q) / len(q)
+                if abs(float(starter) - rate) >= min_abs_promo:
+                    shock_pairs.add((eid, norm))
+        for _, pid, _, starter, dnp, mins in g_rows:
+            if not dnp and float(mins) > 0.0:
+                st_hist[pid].append(float(starter))
+    return shock_pairs
+
+
 async def collect_props_all(
     *,
     since: str = "2026-11-25",
@@ -421,6 +449,7 @@ async def collect_props_all(
     out_db: Path = DEFAULT_PROPS_DB,
     espn_db: Path = ESPN_DB,
     include_historical: bool = False,
+    lineup_shock_only: bool = False,
     series_filter: Optional[list[str]] = None,
     concurrency: int = 6,
 ) -> dict[str, Any]:
@@ -514,9 +543,18 @@ async def collect_props_all(
         pending_live = conn.execute(
             "SELECT ticker, event_ticker, game_start_ts FROM prop_markets WHERE candles_fetched=0 AND tier='live' ORDER BY event_ticker, ticker"
         ).fetchall()
-        pending_hist = conn.execute(
-            "SELECT ticker, game_start_ts FROM prop_markets WHERE candles_fetched=0 AND tier='historical' ORDER BY slate_ymd DESC"
+        pending_hist_all = conn.execute(
+            "SELECT ticker, game_start_ts, espn_id, norm_name FROM prop_markets WHERE candles_fetched=0 AND tier='historical' ORDER BY slate_ymd DESC"
         ).fetchall()
+        if lineup_shock_only and pending_hist_all:
+            shock_pairs = _find_lineup_shock_pairs(conn, min_abs_promo=0.5)
+            pending_hist = [(tk, gts) for tk, gts, eid, norm in pending_hist_all if (eid, norm) in shock_pairs]
+            print(
+                f"[props] Lineup-shock historical filter: {len(pending_hist):,}/{len(pending_hist_all):,} hist props match |starter_promo|>=0.5",
+                flush=True,
+            )
+        else:
+            pending_hist = [(tk, gts) for tk, gts, _, _ in pending_hist_all]
         print(f"[props] Step 3/3: Fetching strictly PRE-GAME 1m candles (90m before tip) -> live={len(pending_live):,}, hist={len(pending_hist):,}", flush=True)
 
         # Batch live markets by event_ticker (up to 40 markets per batch -> 40 * 90m = 3,600 candles << 10,000 API cap!)
@@ -612,6 +650,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=DEFAULT_PROPS_DB)
     parser.add_argument("--espn-db", type=Path, default=ESPN_DB)
     parser.add_argument("--include-historical", action="store_true", help="Also pull /historical/markets (< Nov 25)")
+    parser.add_argument("--lineup-shock-only", action="store_true", help="For /historical candles, only fetch players with |starter_promo|>=0.5")
     parser.add_argument("--series", nargs="*", default=None)
     parser.add_argument("--concurrency", type=int, default=6)
     args = parser.parse_args()
@@ -622,6 +661,7 @@ def main() -> None:
             out_db=args.out,
             espn_db=args.espn_db,
             include_historical=args.include_historical,
+            lineup_shock_only=args.lineup_shock_only,
             series_filter=args.series,
             concurrency=args.concurrency,
         )
