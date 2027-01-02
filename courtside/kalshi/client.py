@@ -442,3 +442,61 @@ class KalshiClient:
             "price": fill_cents,
             "fees": round(fee_each * filled, 2),
         }
+
+    async def place_resting_order(
+        self,
+        ticker: str,
+        side: str,
+        action: str,
+        contracts: float,
+        price_cents: int,
+        *,
+        post_only: bool = True,
+        fund: bool = True,
+    ) -> dict[str, Any]:
+        """Place a resting good-till-canceled limit order (Maker when `post_only=True`)."""
+        if action == "buy" and fund:
+            p = price_cents / 100.0
+            rate = 0.0175 if post_only else 0.07
+            fee = math.ceil(rate * contracts * p * (1 - p) * 100 - 1e-9) / 100.0
+            await self.fund_shard(ticker, contracts * p + fee + 0.01)
+        v2_side, yes_price = side_and_price(side, action, price_cents)
+        body: dict[str, Any] = {
+            "ticker": ticker,
+            "client_order_id": str(uuid.uuid4()),
+            "side": v2_side,
+            "count": f"{contracts:.2f}",
+            "price": yes_price,
+            "time_in_force": "good_till_canceled",
+            "post_only": bool(post_only),
+            "self_trade_prevention_type": "taker_at_cross",
+        }
+        if action == "sell":
+            body["reduce_only"] = True
+        data = await self._request("POST", "/portfolio/events/orders", body=body, signed=True)
+        filled = float(data.get("fill_count") or 0)
+        avg_yes = data.get("average_fill_price")
+        fill_cents = float(price_cents)
+        if avg_yes is not None:
+            yes_cents = float(avg_yes) * 100
+            fill_cents = yes_cents if side == "over" else 100 - yes_cents
+        fee_each = float(data.get("average_fee_paid") or 0)
+        return {
+            "order_id": data.get("order_id"),
+            "status": data.get("status") or "resting",
+            "filled": round(filled, 2),
+            "price": fill_cents,
+            "fees": round(fee_each * filled, 2),
+        }
+
+    async def cancel_order(self, order_id: str) -> dict[str, Any]:
+        """Cancel a resting event-market order by order_id."""
+        return await self._request("DELETE", f"/portfolio/events/orders/{order_id}", signed=True)
+
+    async def open_orders(self, ticker: Optional[str] = None) -> list[dict[str, Any]]:
+        """List currently resting portfolio orders (optionally filtered by ticker)."""
+        params: dict[str, Any] = {"status": "resting", "limit": 200}
+        if ticker:
+            params["ticker"] = ticker
+        data = await self._request("GET", "/portfolio/orders", params=params, signed=True)
+        return list(data.get("orders") or [])
