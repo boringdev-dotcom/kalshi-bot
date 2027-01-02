@@ -1,196 +1,238 @@
 import clsx from 'clsx'
-import { ChevronRight, X } from 'lucide-react'
-import { useState } from 'react'
+import { AlertTriangle, Bot, ChevronRight, Clock3, Dribbble, FlaskConical } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { agentTone } from '../components/Layout'
-import { gameStatus } from '../components/game/Scoreboard'
-import { Badge, Empty, LiveDot, SimTag, Skeleton } from '../components/ui'
-import { money, pnlColor, relTime, teamColor, tradeLabel } from '../format'
+import { agentStatus } from '../components/Layout'
+import MarketHeader from '../components/MarketHeader'
+import Jersey from '../components/game/Jersey'
+import { Empty, LiveDot, Skeleton, Ticker } from '../components/ui'
+import { gameClock, money, pnlColor, tradeLabel } from '../format'
 import { gameLine } from '../lib'
 import { useStore } from '../store'
-import type { Game, Position, TeamSide } from '../types'
+import type { Game, Position } from '../types'
 
-function TeamRow({ team, show, lead }: { team: TeamSide; show: boolean; lead: boolean }) {
-  return (
-    <div className="flex items-center gap-3">
-      <span className="h-6 w-1 shrink-0 rounded-full" style={{ background: teamColor(team.color) }} />
-      <span className="w-12 text-[17px] font-semibold text-white">{team.abbr}</span>
-      <span className="min-w-0 flex-1 break-words text-[13px] text-dim">{team.name}</span>
-      {show && <span className={clsx('num text-2xl font-semibold', lead ? 'text-white' : 'text-mute')}>{team.score}</span>}
-    </div>
-  )
-}
+function Overview() {
+  const app = useStore((s) => s.app)
+  if (!app) return null
+  const { account } = app
+  const tone = agentStatus(app)
 
-function Fact({ label, value }: { label: string; value: string }) {
   return (
-    <div>
-      <div className="text-xs text-dim">{label}</div>
-      <div className="num mt-0.5 text-sm font-medium text-white">{value}</div>
+    <div className="surface mb-7 grid overflow-hidden md:grid-cols-[2fr_1fr] sm:mb-8">
+      <Link
+        to="/portfolio"
+        className="grid grid-cols-[1.2fr_1fr_auto] items-center gap-3 px-4 py-4 transition-colors hover:bg-white/[0.025] sm:grid-cols-3 sm:gap-6 sm:px-6 sm:py-5"
+      >
+        <div>
+          <div className="text-xs text-mute sm:text-[13px]">Portfolio value</div>
+          <Ticker
+            value={account.equity}
+            format={money}
+            flash={false}
+            className="mt-1.5 block text-[17px] font-semibold tracking-tight text-white sm:text-[23px]"
+          />
+        </div>
+        <div>
+          <div className="text-xs text-mute sm:text-[13px]">Today’s P&amp;L</div>
+          <div
+            className={clsx(
+              'num mt-1.5 text-[17px] font-semibold tracking-tight sm:text-[23px]',
+              pnlColor(account.pnl_today),
+            )}
+          >
+            {money(account.pnl_today, { sign: true })}
+          </div>
+        </div>
+        <div>
+          <div className="text-xs text-mute sm:text-[13px]">
+            <span className="hidden lg:inline">Open </span>
+            <span className="lg:lowercase">Positions</span>
+          </div>
+          <div className="num mt-1.5 text-[17px] font-semibold tracking-tight text-white sm:text-[23px]">
+            {account.open_positions}
+          </div>
+        </div>
+      </Link>
+      <Link
+        to="/agent"
+        className="agent-summary group relative flex items-center gap-2 sm:gap-3 overflow-hidden border-t border-hair px-4 py-3 transition-colors hover:bg-white/[0.035] sm:px-6 md:border-l md:border-t-0"
+      >
+        <Bot size={21} className="shrink-0 text-accent sm:size-6" />
+        <div className="relative flex flex-1 items-center gap-2 md:block">
+          <div className="whitespace-nowrap text-[13px] font-medium text-mute">NBA agent</div>
+          <div className="flex items-center gap-1.5 text-[13px] font-medium text-white md:mt-1 md:text-[15px] lg:text-base">
+            <LiveDot color={tone.color} pulse={app.agent.state === 'acting'} />
+            {tone.label}
+          </div>
+        </div>
+        <ChevronRight
+          size={18}
+          className="relative shrink-0 text-mute transition-transform group-hover:translate-x-0.5 group-hover:text-white"
+        />
+      </Link>
     </div>
   )
 }
 
 function GameCard({ game, mine }: { game: Game; mine: Position[] }) {
   const started = game.state !== 'pre'
-  const line = gameLine(game).value
-  const proj = game.projection?.mean
+  const live = game.state === 'live'
+  const line = gameLine(game)
   const pnl = mine.reduce((sum, p) => sum + p.pnl, 0)
+  const teams = [game.away, game.home]
+  const highRisk = live && game.risk.level === 'high'
   return (
-    <Link to={`/game/${game.id}`} className="surface group block min-w-0 p-4 transition-colors hover:border-hair2 hover:bg-ink-800/60 sm:p-5">
-      <div className="mb-4 flex items-center gap-2 text-[13px]">
-        {game.state === 'live' && <LiveDot size={7} />}
-        <span className={clsx('font-medium', game.state === 'live' ? 'text-mint' : 'text-mute')}>{gameStatus(game)}</span>
-        {game.state === 'live' && game.risk.level === 'high' && <Badge tone="coral">Tight finish</Badge>}
-        {game.state === 'live' && game.patterns?.ml_model && <Badge tone="peri">{game.patterns.ml_model}</Badge>}
-        {game.simulated && <SimTag />}
-        <ChevronRight size={16} className="ml-auto text-dim transition-transform group-hover:translate-x-0.5 group-hover:text-white" />
-      </div>
-      <div className="space-y-2">
-        <TeamRow team={game.away} show={started} lead={game.away.score >= game.home.score} />
-        <TeamRow team={game.home} show={started} lead={game.home.score >= game.away.score} />
-      </div>
-      <div className="mt-4 flex items-end gap-5 border-t border-hair pt-4 sm:mt-5 sm:gap-8">
-        {started && <Fact label="Points so far" value={String(game.total)} />}
-        <Fact label="The line" value={line != null ? String(line) : '—'} />
-        {game.state !== 'final' && <Fact label={started ? 'Heading for' : 'Model expects'} value={proj != null ? proj.toFixed(0) : '—'} />}
-        {mine.length > 0 && (
-          <div className="ml-auto text-right">
-            <div className="text-xs text-dim">{mine.length === 1 ? tradeLabel(mine[0]) : `${mine.length} positions`}</div>
-            <div className={clsx('num mt-0.5 text-sm font-semibold', pnlColor(pnl))}>{money(pnl, { sign: true })}</div>
-          </div>
+    <Link
+      to={`/game/${game.id}`}
+      className="surface group block min-w-0 px-4 transition-colors hover:border-white/20 hover:bg-[#1e2127] sm:px-5"
+    >
+      <div className="flex h-[52px] items-center gap-2 text-[13px]">
+        {live && <LiveDot size={7} color="#51d8a2" pulse={false} />}
+        <span className={clsx('num font-medium', live ? 'text-mint' : 'text-mute')}>{gameClock(game)}</span>
+        {highRisk && (
+          <span className="inline-flex items-center gap-1 text-xs text-gold">
+            <AlertTriangle size={13} /> Tight finish
+          </span>
         )}
+        {mine.length > 0 && (
+          <span
+            className={clsx(
+              'num ml-auto min-w-0 truncate rounded-md bg-white/[0.05] px-2 py-1 text-xs font-medium',
+              pnlColor(pnl),
+            )}
+          >
+            <span className={clsx('mr-1.5 text-mute', highRisk && 'hidden')}>
+              {mine.length === 1 ? tradeLabel(mine[0]) : `${mine.length} positions`}
+            </span>
+            {money(pnl, { sign: true })}
+          </span>
+        )}
+        <ChevronRight
+          size={16}
+          className={clsx(
+            'shrink-0 text-dim transition-transform group-hover:translate-x-0.5 group-hover:text-white',
+            !mine.length && 'ml-auto',
+          )}
+        />
       </div>
-      {game.state === 'live' && game.patterns?.notes?.[0] && (
-        <p className="mt-3 line-clamp-2 text-[13px] leading-snug text-mute">
-          {game.patterns.notes[0].lean === 'up' && <span className="text-gold">↑ </span>}
-          {game.patterns.notes[0].lean === 'down' && <span className="text-slate-300">↓ </span>}
-          {game.patterns.notes[0].text}
-        </p>
-      )}
-    </Link>
-  )
-}
-
-function Section({ title, hint, games, positions }: { title: string; hint?: string; games: Game[]; positions: Position[] }) {
-  if (games.length === 0) return null
-  return (
-    <section className="mt-10 first:mt-0">
-      <div className="mb-3 flex items-baseline gap-3">
-        <h2 className="h-section">{title}</h2>
-        {hint && <span className="text-[13px] text-dim">{hint}</span>}
-      </div>
-      <div className="grid gap-4 md:grid-cols-2">
-        {games.map((g) => (
-          <GameCard key={g.id} game={g} mine={positions.filter((p) => p.game_id === g.id)} />
+      <div className="space-y-2 pb-4">
+        {teams.map((team, i) => (
+          <div key={team.abbr} className="flex min-h-9 items-center gap-3">
+            <Jersey team={team} />
+            <span className="min-w-0 flex-1 text-[15px] font-medium tracking-[-0.02em] text-white sm:text-base">
+              {team.name || team.abbr}
+            </span>
+            {started && (
+              <span
+                className={clsx(
+                  'num text-[23px] font-semibold leading-none tracking-tight',
+                  team.score >= teams[1 - i].score ? 'text-white' : 'text-mute',
+                )}
+              >
+                {team.score}
+              </span>
+            )}
+          </div>
         ))}
       </div>
-    </section>
-  )
-}
-
-/** What the agent is up to, in one line, with its last move. */
-function AgentLine() {
-  const agent = useStore((s) => s.app?.agent)
-  const last = useStore((s) => s.decisions.find((d) => d.kind === 'enter' || d.kind === 'exit'))
-  if (!agent) return null
-  const tone = agentTone[agent.state]
-  return (
-    <Link to="/agent" className="surface group mb-8 flex items-center gap-4 px-5 py-4 transition-colors hover:border-hair2">
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-peri/15">
-        <LiveDot color={tone.color} size={9} pulse={agent.state === 'acting'} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="break-words text-sm font-medium text-white">
-          Agent: {agent.state === 'paused' ? 'paused' : agent.focus || tone.label}
-        </div>
-        <div className="mt-0.5 break-words text-[13px] text-mute">
-          {last ? `Last move: ${last.headline} · ${relTime(last.ts)}` : 'No trades yet. It buys the under late in games when the price is right.'}
-        </div>
+      <div className="grid grid-cols-3 gap-2 border-t border-hair py-3.5">
+        <Fact label="Total" value={started ? game.total : null} />
+        <Fact label="Line" value={line.value} title={line.source} />
+        <Fact label="Projected" value={game.state === 'final' ? null : game.projection?.mean.toFixed(0)} />
       </div>
-      <span className="hidden shrink-0 text-[13px] text-mute group-hover:text-white sm:block">See what it is doing</span>
-      <ChevronRight size={16} className="shrink-0 text-dim group-hover:text-white" />
     </Link>
   )
 }
 
-const INTRO_KEY = 'courtside.intro.dismissed'
-
-function Intro() {
-  const [hidden, setHidden] = useState(() => {
-    try {
-      return localStorage.getItem(INTRO_KEY) === '1'
-    } catch {
-      return false
-    }
-  })
-  if (hidden) return null
-  const close = () => {
-    setHidden(true)
-    try {
-      localStorage.setItem(INTRO_KEY, '1')
-    } catch {
-      /* private mode: just hide it for now */
-    }
-  }
+function Fact({ label, value, title }: { label: string; value?: number | string | null; title?: string }) {
   return (
-    <div className="surface relative mb-6 px-5 py-5 sm:mb-8 sm:px-6">
-      <button onClick={close} className="absolute right-3 top-3 rounded-full p-2 text-dim hover:bg-white/[0.06] hover:text-white" aria-label="Dismiss">
-        <X size={15} />
-      </button>
-      <div className="h-section">How this works</div>
-      {/* Phones: three cards to swipe through. Wider screens: three columns. */}
-      <div className="no-scrollbar -mx-5 mt-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 text-[13px] leading-relaxed text-slate-300 sm:mx-0 sm:grid sm:grid-cols-3 sm:gap-5 sm:overflow-visible sm:px-0">
-        <div className="w-[80%] shrink-0 snap-start rounded-2xl bg-ink-800 p-4 sm:w-auto sm:bg-transparent sm:p-0">
-          <div className="mb-1 font-medium text-white">1. Every game has a line</div>
-          The line is the total points both teams are expected to score. You bet on the final total landing under or over a number.
-        </div>
-        <div className="w-[80%] shrink-0 snap-start rounded-2xl bg-ink-800 p-4 sm:w-auto sm:bg-transparent sm:p-0">
-          <div className="mb-1 font-medium text-white">2. The price is the chance</div>
-          A contract pays $1 if you are right. If it costs 94¢, the market thinks it happens about 94 times in 100, and you make 6¢.
-        </div>
-        <div className="w-[80%] shrink-0 snap-start rounded-2xl bg-ink-800 p-4 sm:w-auto sm:bg-transparent sm:p-0">
-          <div className="mb-1 font-medium text-white">3. The agent can do it for you</div>
-          It watches every game, buys the under late when the cushion is big, and sells if the game turns. You set its rules.
-        </div>
-      </div>
+    <div title={title}>
+      <div className="text-xs text-dim">{label}</div>
+      <div className="num mt-1 text-[15px] font-semibold text-slate-100">{value ?? '—'}</div>
     </div>
   )
 }
+
+const SECTIONS = [
+  { state: 'live', label: 'Live now' },
+  { state: 'pre', label: 'Upcoming' },
+  { state: 'final', label: 'Finished' },
+]
 
 export default function Markets() {
   const games = useStore((s) => s.games)
   const loaded = useStore((s) => s.gamesLoaded)
   const positions = useStore((s) => s.positions)
   const practice = useStore((s) => s.app?.settings.data_source === 'sim')
-
-  const live = games.filter((g) => g.state === 'live')
-  const upcoming = games.filter((g) => g.state === 'pre')
-  const finished = games.filter((g) => g.state === 'final')
-
+  const groups = SECTIONS.map(({ state, label }) => ({
+    state,
+    label,
+    games: games.filter((game) => game.state === state),
+  })).filter((group) => group.games.length)
+  const grid = 'grid gap-4 md:grid-cols-2 lg:grid-cols-3'
   return (
     <div className="page">
-      <h1 className="h-page">NBA</h1>
-      <p className="hint mb-6 mt-1">
-        {practice ? 'These are practice games with made-up scores and prices. Switch to real games in Settings.' : "Tonight's NBA games and their total-points markets on Kalshi."}
-      </p>
-
-      <Intro />
-      <AgentLine />
-
+      <MarketHeader />
+      <Overview />
       {!loaded ? (
-        <div className="grid gap-4 md:grid-cols-2">
-          {[0, 1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-[190px] w-full !rounded-xl2" />
+        <div className={grid}>
+          {Array.from({ length: 6 }, (_, i) => (
+            <Skeleton key={i} className="h-[216px] !rounded-xl2" />
           ))}
         </div>
-      ) : games.length === 0 ? (
-        <Empty title="No games on the board" body="When games are scheduled they show up here. You can switch to practice games in Settings to try things out any time." />
+      ) : !games.length ? (
+        <Empty
+          className="surface !py-16"
+          icon={<Dribbble size={20} />}
+          title="No NBA games right now"
+          body={
+            practice
+              ? 'Practice games will appear here as soon as the simulator starts.'
+              : 'New games will appear here when the schedule is available.'
+          }
+          action={
+            <div className="flex flex-wrap justify-center gap-x-5">
+              <Link to="/settings" className="text-link">
+                {practice ? 'Practice settings' : 'Try practice games'} <ChevronRight size={15} />
+              </Link>
+              <Link to="/timing" className="text-link">
+                <Clock3 size={15} /> Timing
+              </Link>
+            </div>
+          }
+        />
       ) : (
-        <>
-          <Section title="Live now" hint={`${live.length} ${live.length === 1 ? 'game' : 'games'}`} games={live} positions={positions} />
-          <Section title="Coming up" games={upcoming} positions={positions} />
-          <Section title="Finished" games={finished} positions={positions} />
-        </>
+        <div className="space-y-8">
+          {groups.map(({ state, label, games: group }, index) => (
+            <section key={state}>
+              <div className="mb-3 flex flex-wrap items-center gap-2.5">
+                <h2 className="h-section">{label}</h2>
+                <span className="num text-sm text-dim">{group.length}</span>
+                {practice && (
+                  <Link
+                    className="inline-flex items-center gap-1.5 border-l border-hair2 pl-2.5 text-xs text-mute hover:text-white"
+                    to="/settings"
+                    title="Scores and prices are simulated"
+                  >
+                    <FlaskConical size={13} />{' '}
+                    <span>
+                      Practice<span className="hidden min-[370px]:inline"> games</span>
+                    </span>
+                  </Link>
+                )}
+                {index === 0 && (
+                  <Link to="/timing" className="text-link ml-auto max-[370px]:gap-1">
+                    <Clock3 size={15} className="max-[370px]:hidden" /> Timing <ChevronRight size={14} />
+                  </Link>
+                )}
+              </div>
+              <div className={grid}>
+                {group.map((game) => (
+                  <GameCard key={game.id} game={game} mine={positions.filter((p) => p.game_id === game.id)} />
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
       )}
     </div>
   )

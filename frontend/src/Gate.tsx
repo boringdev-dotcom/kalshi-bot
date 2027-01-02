@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion'
-import { Lock, LogIn, ShieldAlert } from 'lucide-react'
+import { LogIn, ShieldAlert } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Button, Spinner } from './components/ui'
 import { startDataLayer } from './store'
@@ -81,51 +81,46 @@ export default function Gate({ children }: { children: ReactNode }) {
   if (phase === 'open') return <>{children}</>
 
   return (
-    <div className="flex min-h-screen items-center justify-center px-6">
+    <main className="flex min-h-screen items-center justify-center px-6">
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.35, ease: 'easeOut' }}
-        className="w-full max-w-sm rounded-xl2 border border-hair2 bg-ink-900/90 p-7 shadow-lift backdrop-blur"
+        className="panel w-full max-w-sm shadow-lift"
       >
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-hair2 bg-ink-800 text-peri">
-            {phase === 'locked' ? <ShieldAlert size={18} /> : <Lock size={18} />}
-          </div>
-          <div>
-            <div className="text-[15px] font-semibold text-white">Courtside</div>
-            <div className="text-xs text-mute">Kalshi trading desk</div>
-          </div>
-        </div>
+        <h1 className="mb-6 flex items-center gap-3 text-2xl font-semibold tracking-tight text-white">
+          <img src="/courtside.svg" alt="" width="35" height="35" /> Courtside
+        </h1>
 
         {phase === 'checking' && (
           <div className="flex items-center gap-2 py-4 text-sm text-mute">
-            <Spinner /> Checking the desk…
+            <Spinner /> Connecting…
           </div>
         )}
 
         {phase === 'down' && (
           <div className="py-2 text-sm leading-relaxed text-mute">
             <div className="mb-1 flex items-center gap-2 font-medium text-white">
-              <Spinner /> Connecting to the backend
+              <Spinner /> Waiting for the server
             </div>
-            It is not answering yet. If it was just deployed or has been idle, give it a minute; this page retries on
-            its own.
+            Courtside will reconnect automatically.
           </div>
         )}
 
         {phase === 'locked' && (
           <div className="text-sm leading-relaxed text-mute">
-            <div className="mb-2 font-medium text-gold">This desk is locked</div>
-            It is running on a public address with no password set, so it will not let anyone in. Add an{' '}
+            <div className="mb-2 flex items-center gap-2 font-medium text-gold">
+              <ShieldAlert size={16} /> Sign-in is locked
+            </div>
+            Public deployments require a password. Set the{' '}
             <code className="rounded bg-ink-700 px-1.5 py-0.5 font-mono text-[12px] text-white">APP_PASSWORD</code>{' '}
-            environment variable to the API service, redeploy, and this page will turn into a sign-in.
+            environment variable on the API service and redeploy to enable sign-in.
           </div>
         )}
 
         {phase === 'login' && (
           <form onSubmit={submit} className="space-y-3">
-            <label className="block text-xs font-medium uppercase tracking-wider text-dim" htmlFor="pw">
+            <label className="label block" htmlFor="pw">
               Password
             </label>
             <input
@@ -135,15 +130,19 @@ export default function Gate({ children }: { children: ReactNode }) {
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border border-hair2 bg-ink-950 px-3 py-2.5 text-sm text-white outline-none transition focus:border-peri/60 focus:shadow-glow"
+              className="field"
             />
-            {error && <div className="text-xs text-coral">{error}</div>}
+            {error && (
+              <div role="alert" className="text-[13px] text-coral">
+                {error}
+              </div>
+            )}
             <Button type="submit" variant="primary" size="md" loading={busy} className="w-full">
-              <LogIn size={14} className="mr-1.5" /> Sign in
+              {!busy && <LogIn size={15} />} Sign in
             </Button>
           </form>
         )}
       </motion.div>
-    </div>
+    </main>
   )
 }

@@ -6,8 +6,7 @@ import type { WatchNote } from '../types'
 import { Spinner, Toggle } from './ui'
 
 /** What "the agent watches this bet" means, in one place so every screen says the same thing. */
-export const WATCH_RULE =
-  'Claude keeps reading the game: the plays, runs, fouls, cards, who is on. If it judges the bet has turned against you and is worth less than the sell price, it sells. It looks more often when things get tense.'
+export const WATCH_RULE = 'The agent can sell this position automatically if the game turns against it, even when the NBA agent is paused.'
 
 const KEY = 'courtside.watch-new-bets'
 
@@ -34,12 +33,12 @@ export function useWatchNewBets(): [boolean, (v: boolean) => void] {
 /** The switch in an order form. */
 export function WatchSwitch({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   return (
-    <div className="mt-4 flex items-start gap-3 rounded-2xl bg-ink-800 px-4 py-3">
+    <div className="flex items-center gap-3 py-3">
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium text-white">Agent watches this bet</div>
-        <p className="mt-0.5 text-xs leading-relaxed text-dim">{on ? WATCH_RULE : 'Off: only you can sell it.'}</p>
+        <div className="text-[13px] font-medium text-white">Allow automatic selling</div>
+        <p className="mt-0.5 text-xs leading-relaxed text-dim">{on ? WATCH_RULE : 'Only you can sell this position.'}</p>
       </div>
-      <Toggle checked={on} onChange={onChange} tone="#19c37d" label="Agent watches this bet" />
+      <Toggle checked={on} onChange={onChange} tone="#19c37d" label="Allow automatic selling" />
     </div>
   )
 }
@@ -65,15 +64,17 @@ export function WatchPill({ on, onChange, note }: { on: boolean; onChange: (v: b
         type="button"
         role="switch"
         aria-checked={on}
+        aria-label="Auto-sell"
+        disabled={busy}
         onClick={flip}
         title={on ? WATCH_RULE : 'Tap to let the agent sell this bet if it turns against you'}
         className={clsx(
-          'inline-flex min-h-7 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors',
+          'inline-flex min-h-10 sm:min-h-8 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors',
           on ? 'bg-mint/[0.14] text-mint' : 'bg-white/[0.06] text-mute hover:text-white',
         )}
       >
         {busy ? <Spinner size={11} /> : <Icon size={12} />}
-        {on ? 'Agent watching' : 'Not watched'}
+        Auto-sell <span aria-hidden>{on ? 'on' : 'off'}</span>
       </button>
       {on && note && <WatchRead note={note} />}
     </>

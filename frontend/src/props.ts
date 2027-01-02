@@ -1,3 +1,4 @@
+import { usePoll } from './usePoll'
 import { ApiError } from './api'
 
 export type PropsExecMode = 'hybrid' | 'taker' | 'maker'
@@ -174,4 +175,9 @@ export const propsApi = {
   scanNow: () => req<PropsBoard>('/scan', { method: 'POST' }),
   settleNow: () => req<PropsBoard>('/settle', { method: 'POST' }),
   cancelResting: () => req<PropsBoard>('/cancel-resting', { method: 'POST' }),
+}
+
+export function usePropsBoard() {
+  const { data, ...actions } = usePoll(propsApi.board, 10_000, 'props')
+  return { board: data, ...actions }
 }

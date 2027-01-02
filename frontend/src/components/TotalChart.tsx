@@ -225,7 +225,7 @@ export default function TotalChart({
   const title = isGame ? 'How the total has moved' : isSpread ? `How the ${qLabel} margin has moved` : `How the ${qLabel} total has moved`
   const actualLabel = isSpread ? 'Margin' : isGame ? 'Total' : 'Points'
   const views = [
-    { value: 'finish' as View, label: 'Where it is heading' },
+    { value: 'finish' as View, label: 'Projection' },
     { value: 'game' as View, label: isSpread ? 'Actual margin' : 'Points scored' },
   ]
 
@@ -243,19 +243,19 @@ export default function TotalChart({
   }
 
   return (
-    <Card className="p-5">
+    <Card className="p-4 sm:p-5">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-4">
-          <h3 className="text-sm font-medium text-white">{title}</h3>
-          <div className="hidden items-center gap-3 text-xs text-mute sm:flex">
-            {view === 'game' && <Legend color="#8a8c94" label={isSpread ? 'Margin' : 'Actual'} />}
-            <Legend color="#f4f4f5" label="Heading for" dashed={view === 'game'} />
-            <Legend color="#e6a93c" label="The line" />
-            {marks.length > 0 && <Legend color="#19c37d" label="Your bets" dashed />}
-          </div>
-        </div>
+        <h3 className="text-sm font-medium text-white">{title}</h3>
         <Segmented<View> id={`chart-view-${segment}-${kind}`} value={view} onChange={setView} options={views} />
       </div>
+      {!empty && (
+        <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-mute">
+          {view === 'game' && <Legend color="#8a8c94" label={isSpread ? 'Margin' : 'Actual'} />}
+          <Legend color="#f4f4f5" label="Projected" dashed={view === 'game'} />
+          <Legend color="#e6a93c" label="Line" />
+          {marks.length > 0 && <Legend color="#19c37d" label="Your positions" dashed />}
+        </div>
+      )}
 
       <div className="h-[250px]">
         {loading && rows.length === 0 ? (

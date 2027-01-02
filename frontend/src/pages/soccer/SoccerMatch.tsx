@@ -1,17 +1,25 @@
+import { usePoll } from '../../usePoll'
 import clsx from 'clsx'
 import { ArrowLeft, ChevronDown } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import GameAnalysis from '../../components/game/GameAnalysis'
 import SoccerOrderPanel, { type SPick } from '../../components/soccer/SoccerOrderPanel'
-import { Button, Empty, LiveDot, Segmented, Skeleton } from '../../components/ui'
-import { count } from '../../book'
-import { WatchPill } from '../../components/Watch'
-import { cents, money, pct, pnlColor, teamColor } from '../../format'
+import { Disclosure, Empty, LiveDot, Segmented, Select, Skeleton } from '../../components/ui'
+import Positions from '../../components/Positions'
+import { cents, pct, teamColor } from '../../format'
 import { useMediaQuery } from '../../lib'
-import { matchStatus, soccerApi, usePoll, type SDetail, type SEvent, type SMarket, type SMatch, type SPosition, type SSegment, type SSide } from '../../soccer'
+import {
+  matchStatus,
+  soccerApi,
+  type SDetail,
+  type SEvent,
+  type SMarket,
+  type SMatch,
+  type SSegment,
+  type SSide,
+} from '../../soccer'
 import { useStore } from '../../store'
-import { OrderSheet } from '../Game'
 import { Crest } from './SoccerBoard'
 
 function Scoreboard({ m }: { m: SMatch }) {
@@ -35,7 +43,9 @@ function Scoreboard({ m }: { m: SMatch }) {
           </div>
         ))}
         <div className="order-2 text-center">
-          <div className="num text-4xl font-semibold text-white sm:text-5xl">{started ? `${m.home.score} – ${m.away.score}` : 'vs'}</div>
+          <div className="num text-4xl font-semibold text-white sm:text-5xl">
+            {started ? `${m.home.score} – ${m.away.score}` : 'vs'}
+          </div>
           {m.home.half_score != null && m.away.half_score != null && m.period >= 2 && (
             <div className="num mt-1 text-xs text-dim">
               Half time {m.home.half_score}–{m.away.half_score}
@@ -72,25 +82,50 @@ function ModelLine({ d, segment }: { d: SDetail; segment: SSegment }) {
   )
 }
 
-function PriceButton({ m, side, pick, onPick, disabled }: { m: SMarket; side: SSide; pick: SPick | null; onPick: (p: SPick) => void; disabled: boolean }) {
+function PriceButton({
+  m,
+  side,
+  pick,
+  onPick,
+  disabled,
+}: {
+  m: SMarket
+  side: SSide
+  pick: SPick | null
+  onPick: (p: SPick) => void
+  disabled: boolean
+}) {
   const ask = side === 'yes' ? m.yes_ask : m.no_ask
   const active = pick?.ticker === m.ticker && pick.side === side
   return (
     <button
+      aria-pressed={active}
       onClick={() => onPick({ ticker: m.ticker, side })}
       disabled={disabled || ask == null}
       className={clsx(
-        'flex h-10 w-[84px] items-center justify-between rounded-full px-3 text-[13px] font-medium transition-colors disabled:opacity-30 sm:w-[92px]',
-        active ? 'bg-white text-ink-950' : side === 'yes' ? 'bg-mint/[0.12] text-mint hover:bg-mint/20' : 'bg-coral/[0.12] text-coral hover:bg-coral/20',
+        'flex min-h-11 w-[24%] shrink-0 flex-col items-center justify-center rounded-lg border px-1.5 py-1 text-xs font-medium transition-colors disabled:opacity-30 sm:flex-row sm:justify-between sm:px-3 sm:text-[13px]',
+        active
+          ? 'border-accent bg-accent/10 text-accent'
+          : 'border-transparent bg-ink-800 text-slate-200 enabled:hover:border-hair2 enabled:hover:bg-ink-700',
       )}
     >
-      <span>{side === 'yes' ? 'Yes' : 'No'}</span>
-      <span className="num font-semibold">{cents(ask)}</span>
+      <span>{side === 'yes' ? 'Yes' : 'No'}</span> <span className="num text-sm font-semibold">{cents(ask)}</span>
+      <span className="sr-only"> · {side === 'yes' ? m.yes_label : m.no_label}</span>
     </button>
   )
 }
 
-function MarketRow({ m, pick, onPick, closed }: { m: SMarket; pick: SPick | null; onPick: (p: SPick) => void; closed: boolean }) {
+function MarketRow({
+  m,
+  pick,
+  onPick,
+  closed,
+}: {
+  m: SMarket
+  pick: SPick | null
+  onPick: (p: SPick) => void
+  closed: boolean
+}) {
   const edge = m.edge_yes != null && m.edge_yes >= 0.03 ? 'yes' : m.edge_no != null && m.edge_no >= 0.03 ? 'no' : null
   return (
     <div className="flex items-center gap-3 border-b border-hair py-2.5 last:border-b-0">
@@ -108,7 +143,21 @@ function MarketRow({ m, pick, onPick, closed }: { m: SMarket; pick: SPick | null
   )
 }
 
-function MarketGroup({ title, hint, markets, pick, onPick, closed }: { title: string; hint?: string; markets: SMarket[]; pick: SPick | null; onPick: (p: SPick) => void; closed: boolean }) {
+function MarketGroup({
+  title,
+  hint,
+  markets,
+  pick,
+  onPick,
+  closed,
+}: {
+  title: string
+  hint?: string
+  markets: SMarket[]
+  pick: SPick | null
+  onPick: (p: SPick) => void
+  closed: boolean
+}) {
   if (!markets.length) return null
   return (
     <div className="mt-6">
@@ -184,7 +233,9 @@ function Events({ d }: { d: SDetail }) {
           <li key={i} className={clsx('flex items-start gap-3 py-1.5 text-[13px]', e.team === 'away' && 'flex-row')}>
             <span className="num w-12 shrink-0 text-right text-dim">{e.minute}</span>
             <span className="flex w-4 shrink-0 justify-center pt-0.5">{eventIcon(e)}</span>
-            <span className={clsx('min-w-0 flex-1 leading-snug', e.goal ? 'font-medium text-white' : 'text-slate-300')}>{e.text}</span>
+            <span className={clsx('min-w-0 flex-1 leading-snug', e.goal ? 'font-medium text-white' : 'text-slate-300')}>
+              {e.text}
+            </span>
           </li>
         ))}
       </ul>
@@ -209,7 +260,10 @@ function Commentary({ d }: { d: SDetail }) {
         ))}
       </ul>
       {lines.length > 6 && (
-        <button onClick={() => setOpen((v) => !v)} className="mt-1 flex items-center gap-1 text-[13px] font-medium text-mute hover:text-white">
+        <button
+          onClick={() => setOpen((v) => !v)}
+          className="mt-1 flex items-center gap-1 text-[13px] font-medium text-mute hover:text-white"
+        >
           {open ? 'Show less' : `Show all ${lines.length}`}
           <ChevronDown size={14} className={clsx('transition-transform', open && 'rotate-180')} />
         </button>
@@ -218,72 +272,29 @@ function Commentary({ d }: { d: SDetail }) {
   )
 }
 
-function Positions({ positions, reload }: { positions: SPosition[]; reload: () => void }) {
-  const [busy, setBusy] = useState<number | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  if (!positions.length) return null
-  const watch = async (id: number, on: boolean) => {
-    setError(null)
-    try {
-      await soccerApi.watch(id, on)
-      reload()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not change that')
-    }
-  }
-  const sell = async (id: number) => {
-    setBusy(id)
-    setError(null)
-    try {
-      await soccerApi.close(id)
-      reload()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not sell')
-    } finally {
-      setBusy(null)
-    }
-  }
-  return (
-    <section className="mt-8">
-      <h2 className="h-section">Your positions here</h2>
-      <div className="mt-2">
-        {positions.map((p) => (
-          <div key={p.id} className="flex items-center gap-3 border-b border-hair py-3 last:border-b-0">
-            <div className="min-w-0 flex-1">
-              <div className="break-words text-[14px] font-medium text-white">{p.label}</div>
-              <div className="num text-xs text-dim">
-                {count(p.contracts)} at {cents(p.entry_price)} · now {cents(p.mark_price)} · model {p.p_win != null ? pct(p.p_win) : '—'}
-              </div>
-              <div className="mt-1.5">
-                <WatchPill on={p.watch} note={p.watch_note} onChange={(on) => watch(p.id, on)} />
-              </div>
-            </div>
-            <div className={clsx('num text-sm font-semibold', pnlColor(p.pnl))}>{money(p.pnl, { sign: true })}</div>
-            <Button variant="outline" disabled={!p.can_sell} loading={busy === p.id} onClick={() => sell(p.id)}>
-              Sell
-            </Button>
-          </div>
-        ))}
-      </div>
-      {error && <p className="mt-2 text-[13px] text-coral">{error}</p>}
-    </section>
-  )
-}
-
 export default function SoccerMatch() {
   const { id = '' } = useParams()
   const { data: d, error, reload } = usePoll(() => soccerApi.match(id), 3000, id)
-  const live = useStore((s) => s.app?.settings.trading_mode === 'live')
+  const live = useStore((s) => s.app?.settings.trading_mode === 'live') || d?.account.mode === 'live'
   const desktop = useMediaQuery('(min-width: 1024px)')
   const [segment, setSegment] = useState<SSegment>('match')
   const [pick, setPick] = useState<SPick | null>(null)
+  const [category, setCategory] = useState<SMarket['kind'] | null>(null)
 
   const markets = useMemo(() => (d?.markets ?? []).filter((m) => m.segment === segment), [d, segment])
   if (!d) {
     return (
       <div className="page">
         {error ? (
-          <Empty title="Match not found" body={error} action={<Link to="/soccer" className="text-sm text-mute underline">Back to soccer</Link>} />
+          <Empty
+            title="Match not found"
+            body={error}
+            action={
+              <Link to="/soccer" className="text-sm text-mute underline">
+                Back to soccer
+              </Link>
+            }
+          />
         ) : (
           <Skeleton className="h-[220px] w-full !rounded-xl2" />
         )}
@@ -291,6 +302,27 @@ export default function SoccerMatch() {
     )
   }
   const m = d.match
+  const categories = (['winner', 'total', 'spread'] as const).filter((kind) =>
+    markets.some((market) => market.kind === kind),
+  )
+  const kind = category && categories.includes(category) ? category : categories[0]
+  const names = { winner: 'Winner', total: 'Total goals', spread: 'Spread' }
+  const analysis = m.state !== 'final' && (
+    <GameAnalysis
+      game={{ id: m.id, label: m.label, state: m.state }}
+      noun="match"
+      onPickFav={(ticker, side) => {
+        const market = d.markets.find((x) => x.ticker === ticker)
+        if (!market) {
+          useStore.getState().toast({ level: 'warn', title: 'Price unavailable', body: 'This market is no longer listed.' })
+          return
+        }
+        setSegment(market.segment)
+        setCategory(market.kind)
+        setPick({ ticker, side: side as SSide })
+      }}
+    />
+  )
   const decided = (x: SMarket) => m.state === 'final' || (x.segment === '1h' && (m.period >= 2 || m.halftime))
   const segClosed = segment === '1h' ? m.state === 'final' || m.period >= 2 || m.halftime : m.state === 'final'
   const panel = (
@@ -309,71 +341,83 @@ export default function SoccerMatch() {
 
   return (
     <div className="page">
-      <Link to="/soccer" className="mb-4 inline-flex items-center gap-1.5 text-[13px] text-mute hover:text-white">
+      <Link to="/soccer" className="text-link mb-5">
         <ArrowLeft size={15} /> Soccer
       </Link>
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="min-w-0">
+      <h1 className="sr-only">{m.label}</h1>
+      {error && (
+        <p className="hint mb-3 text-gold" role="alert">
+          Unable to refresh this match. Prices may be out of date.
+        </p>
+      )}
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_364px] lg:gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="min-w-0 space-y-5">
           <Scoreboard m={m} />
-
-          {m.state !== 'final' && (
-            <GameAnalysis
-              game={{ id: m.id, label: m.label, state: m.state }}
-              noun="match"
-              onPickFav={(ticker, side) => setPick({ ticker, side: side as SSide })}
-            />
-          )}
-
-          <section className="mt-8">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="h-section">Markets</h2>
-              <Segmented
-                id="soccer-seg"
+          {!desktop && <Positions positions={d.positions} reload={reload} />}
+          <section className="panel">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="h-section">Match markets</h2>
+              <Select
+                aria-label="Match period"
                 value={segment}
-                onChange={(v) => {
-                  setSegment(v)
+                onChange={(e) => {
+                  setSegment(e.target.value as SSegment)
+                  setCategory(null)
                   setPick(null)
                 }}
-                options={[
-                  { value: 'match', label: 'Full match' },
-                  { value: '1h', label: '1st half' },
-                ]}
-              />
+              >
+                <option value="match">Full match</option>
+                <option value="1h">First half</option>
+              </Select>
             </div>
             <ModelLine d={d} segment={segment} />
             {markets.length === 0 ? (
-              <p className="mt-4 text-sm text-mute">No Kalshi markets for {segment === '1h' ? 'the first half' : 'this match'} right now.</p>
+              <p className="hint mt-4">No markets for {segment === '1h' ? 'the first half' : 'this match'} right now.</p>
             ) : (
               <>
-                <MarketGroup title="Who wins" hint={segment === '1h' ? 'at half time' : 'after 90 minutes and stoppage time'} markets={markets.filter((x) => x.kind === 'winner')} pick={pick} onPick={setPick} closed={segClosed} />
-                <MarketGroup title="Total goals" markets={markets.filter((x) => x.kind === 'total')} pick={pick} onPick={setPick} closed={segClosed} />
-                <MarketGroup title="Winning margin" markets={markets.filter((x) => x.kind === 'spread')} pick={pick} onPick={setPick} closed={segClosed} />
+                {categories.length > 1 && (
+                  <div className="mt-5">
+                    <Segmented
+                      id="soccer-kind"
+                      value={kind}
+                      options={categories.map((key) => ({ value: key, label: names[key] }))}
+                      onChange={(value) => {
+                        if (value !== kind) setPick(null)
+                        setCategory(value)
+                      }}
+                    />
+                  </div>
+                )}
+                <MarketGroup
+                  title={names[kind]}
+                  hint={segment === '1h' ? 'at halftime' : 'including stoppage time'}
+                  markets={markets.filter((x) => x.kind === kind)}
+                  pick={pick}
+                  onPick={setPick}
+                  closed={segClosed}
+                />
               </>
             )}
-            <p className="mt-4 text-xs leading-relaxed text-dim">
-              Model: {d.prior.home_goals?.toFixed(2)}–{d.prior.away_goals?.toFixed(2)} goals expected before kickoff ({d.prior.source}), then the score, the minute and red cards.
-            </p>
           </section>
-
-          <Positions positions={d.positions} reload={reload} />
-
-          {(d.events.length > 0 || Object.keys(d.stats).length > 0 || d.commentary.length > 0) && (
-            <section className="mt-8">
-              <h2 className="h-section">What's happening</h2>
+          {!desktop && analysis}
+          <Disclosure className="surface inset" title="Match details">
+            <div className="pb-4">
+              <p className="hint">
+                Pregame model · {d.prior.home_goals?.toFixed(2)}–{d.prior.away_goals?.toFixed(2)} goals ({d.prior.source}).
+                The forecast updates with the score, time and red cards.
+              </p>
               <StatBars d={d} />
               <Events d={d} />
               <Commentary d={d} />
-            </section>
-          )}
+            </div>
+          </Disclosure>
         </div>
-
-        {desktop && <aside className="lg:sticky lg:top-24 lg:self-start">{panel}</aside>}
-      </div>
-      {!desktop && (
-        <OrderSheet open={!!pick} onClose={() => setPick(null)}>
+        <aside className="min-w-0 space-y-5 lg:sticky lg:top-[88px]">
           {panel}
-        </OrderSheet>
-      )}
+          {desktop && <Positions positions={d.positions} reload={reload} />}
+          {desktop && analysis}
+        </aside>
+      </div>
     </div>
   )
 }

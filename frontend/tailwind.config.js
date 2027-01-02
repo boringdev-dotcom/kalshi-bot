@@ -3,26 +3,25 @@ export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
-      // Calm, flat palette: neutral blacks, one green, one red. The names are kept
-      // from the first version so every screen picks up the new look together.
       colors: {
         ink: {
-          950: '#0b0b0c', // page
-          900: '#151517', // card
-          800: '#1d1d20', // raised: inputs, hover, selected rows
-          700: '#28282c',
-          600: '#37373d',
+          950: '#101114',
+          900: '#191b20',
+          800: '#23262d',
+          700: '#30343c',
+          600: '#41454e',
         },
-        mint: '#19c37d', // up, win, the "yes this is fine" colour
-        coral: '#f2594b', // down, loss, danger
-        gold: '#e6a93c', // caution
-        peri: '#8fa3ff', // the agent
-        mute: '#a1a3ab', // secondary text
-        dim: '#6f7179', // tertiary text
+        accent: '#ff9559',
+        mint: '#51d8a2',
+        coral: '#ff7b7e',
+        gold: '#f1bf65',
+        peri: '#acb9ff',
+        mute: '#b1b6c1',
+        dim: '#939aa8',
       },
       borderColor: {
-        hair: 'rgba(255,255,255,0.07)',
-        hair2: 'rgba(255,255,255,0.13)',
+        hair: 'rgba(229,234,248,0.09)',
+        hair2: 'rgba(229,234,248,0.17)',
       },
       fontFamily: {
         sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],
@@ -30,7 +29,7 @@ export default {
         mono: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'],
       },
       borderRadius: {
-        xl2: '1.25rem',
+        xl2: '1rem',
       },
       boxShadow: {
         lift: '0 16px 48px -16px rgba(0,0,0,0.7)',

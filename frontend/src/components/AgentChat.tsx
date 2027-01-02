@@ -2,6 +2,7 @@ import { motion } from 'framer-motion'
 import clsx from 'clsx'
 import { ArrowUp, Check } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { api, ApiError, streamChat } from '../api'
 import { useStore } from '../store'
 import type { ChatMessage } from '../types'
@@ -105,7 +106,7 @@ export function ToolLines({ tools, live }: { tools: Tool[]; live?: boolean }) {
 }
 
 export function AgentDot() {
-  return <span className="mt-[7px] h-2.5 w-2.5 shrink-0 rounded-full bg-peri" aria-hidden />
+  return <span className="mt-[7px] h-2.5 w-2.5 shrink-0 rounded-full bg-accent" aria-hidden />
 }
 
 function Message({ role, children }: { role: 'user' | 'assistant'; children: React.ReactNode }) {
@@ -246,17 +247,16 @@ export default function AgentChat({ className }: { className?: string }) {
 
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-2">
         {offline && (
-          <div className="mb-4 rounded-2xl bg-gold/[0.1] px-4 py-3 text-[13px] leading-relaxed text-gold">
-            Chat needs Claude. Add an <span className="font-semibold">ANTHROPIC_API_KEY</span> to the server and restart it. Until
-            then the agent still trades by your rules; it just cannot talk.
+          <div className="mb-3 rounded-xl bg-ink-800 px-4 py-3 text-[13px] text-mute">
+            Chat is offline. <Link to="/settings" className="font-medium text-white underline underline-offset-2">Check connections</Link> to set up Claude.
           </div>
         )}
-        {empty ? (
+        {empty && !offline ? (
           <div className="flex h-full flex-col justify-end pb-2">
             <div className="flex gap-2.5">
               <AgentDot />
               <p className="hint text-slate-300">
-                Ask why it did something, or tell it how you want it to trade. Anything you teach it here is remembered.
+                Ask about a decision or describe a change to your trading rules.
               </p>
             </div>
           </div>

@@ -1,8 +1,7 @@
 /**
- * The soccer desk's data: types, API calls and a polling hook. Kept apart from the NBA
+ * The soccer desk's data: types and API calls. Kept apart from the NBA
  * store and socket on purpose; soccer refreshes by polling /api/soccer.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from './api'
 import type { WatchNote } from './types'
 
@@ -110,6 +109,9 @@ export interface SPosition {
 
 export interface STrade {
   id: number
+  mode: 'live' | 'paper'
+  league: string
+  segment: SSegment
   match_label: string
   label: string
   contracts: number
@@ -187,31 +189,6 @@ export const soccerApi = {
   close: (id: number) => req<STrade>(`/positions/${id}/close`, { method: 'POST' }),
   watch: (id: number, on: boolean) => req<SPosition>(`/positions/${id}/watch`, { method: 'POST', body: JSON.stringify({ on }) }),
   trades: (limit = 30) => req<STrade[]>(`/trades?limit=${limit}`),
-}
-
-/** Fetch now, then every `ms` while the page is visible. `reload` fetches again at once. */
-export function usePoll<T>(load: () => Promise<T>, ms: number, key: string) {
-  const [data, setData] = useState<T | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const loadRef = useRef(load)
-  loadRef.current = load
-  const tick = useCallback(async () => {
-    try {
-      setData(await loadRef.current())
-      setError(null)
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Could not load')
-    }
-  }, [])
-  useEffect(() => {
-    setData(null)
-    void tick()
-    const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void tick()
-    }, ms)
-    return () => window.clearInterval(id)
-  }, [key, ms, tick])
-  return { data, error, reload: tick }
 }
 
 export const kickoff = (iso: string) => {

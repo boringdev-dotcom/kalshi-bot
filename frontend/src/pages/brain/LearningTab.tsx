@@ -3,7 +3,7 @@ import clsx from 'clsx'
 import { Activity, Grid3x3, LogOut, Play, Target } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, ApiError } from '../../api'
-import { Badge, Button, Card, Empty, Meter, Segmented, Skeleton, Slider, Stat } from '../../components/ui'
+import { Button, Card, Empty, Meter, Select, Skeleton, Slider, Stat } from '../../components/ui'
 import { money, pct, pnlColor, signedPct } from '../../format'
 import { useStore } from '../../store'
 import type { Arm, ExitArm, LearningState, PatternRecord, TrainResult } from '../../types'
@@ -16,41 +16,21 @@ const RED = '#f2594b'
 
 function Totals({ t }: { t: LearningState['totals'] }) {
   return (
-    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Card className="p-5">
-        <Stat
-          label="Trades"
-          sub={t.sim_episodes > 0 ? `plus ${t.sim_episodes.toLocaleString()} practice games in the gym` : 'finished trades it has learned from'}
-        >
-          {t.trades.toLocaleString()}
-        </Stat>
-      </Card>
-      <Card className="p-5">
-        <Stat label="Win rate" sub="of finished trades">
-          {t.trades ? pct(t.win_rate, 1) : '—'}
-        </Stat>
-      </Card>
-      <Card className="p-5">
-        <Stat
-          label="Average result per trade"
-          sub={
-            t.trades
-              ? `wins average ${money(t.avg_win, { sign: true })}, losses ${money(-Math.abs(t.avg_loss), { sign: true })}`
-              : 'wins and losses averaged together'
-          }
-        >
-          <span className={pnlColor(t.expectancy)}>{t.trades ? money(t.expectancy, { sign: true }) : '—'}</span>
-        </Stat>
-      </Card>
-      <Card className="p-5">
-        <Stat label="Selling early" sub="compared with holding to the end">
-          <span className="text-mint">{t.exits_saved}</span>
-          <span className="mx-1.5 text-sm font-normal text-mute">helped</span>
-          <span className="text-gold">{t.exits_shaken}</span>
-          <span className="ml-1.5 text-sm font-normal text-mute">hurt</span>
-        </Stat>
-      </Card>
-    </div>
+    <Card className="inset grid grid-cols-2 gap-x-3 gap-y-5 py-5 lg:grid-cols-4">
+      <Stat label="Trades" sub={t.sim_episodes > 0 ? `Plus ${t.sim_episodes.toLocaleString()} practice games` : 'Used for learning'}>
+        {t.trades.toLocaleString()}
+      </Stat>
+      <Stat label="Win rate" sub="Finished trades">
+        {t.trades ? pct(t.win_rate, 1) : '—'}
+      </Stat>
+      <Stat label="Avg. per trade" sub={t.trades
+        ? `${money(t.avg_win, { sign: true })} win · ${money(-Math.abs(t.avg_loss), { sign: true })} loss` : undefined}>
+        <span className={pnlColor(t.expectancy)}>{t.trades ? money(t.expectancy, { sign: true }) : '—'}</span>
+      </Stat>
+      <Stat label="Early sales" sub={`${t.exits_saved} helped · ${t.exits_shaken} hurt`}>
+        {t.exits_saved + t.exits_shaken}
+      </Stat>
+    </Card>
   )
 }
 
@@ -145,21 +125,14 @@ function Heatmap({ arms }: { arms: Arm[] }) {
     <section>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h3 className="h-section">Where the play works</h3>
-          <p className="hint mt-1 max-w-2xl">
-            Each box is a situation: how much cushion the strike had above the line, and how much time was left. The number is
-            how often the agent now expects to win there, next to the win rate it needs just to break even at typical prices.
-          </p>
+          <h3 className="h-section">Win estimates</h3>
+          <p className="hint mt-1 max-w-2xl">Compare estimated and break-even win rates for each combination of points above the line and time left.</p>
         </div>
         {margins.length > 1 && (
-          <div className="no-scrollbar -mx-4 max-w-[calc(100%+2rem)] overflow-x-auto px-4 sm:mx-0 sm:max-w-full sm:px-0">
-            <Segmented
-              id="heat-margin"
-              value={margin}
-              onChange={setMargin}
-              options={[{ value: 'all', label: 'All games' }, ...margins.map((m) => ({ value: m, label: marginWord(m) }))]}
-            />
-          </div>
+          <Select aria-label="Game margin" value={margin} onChange={(e) => setMargin(e.target.value)}>
+            <option value="all">All games</option>
+            {margins.map((m) => <option key={m} value={m}>{marginWord(m)}</option>)}
+          </Select>
         )}
       </div>
 
@@ -338,7 +311,7 @@ function Patterns({ rows }: { rows: PatternRecord[] }) {
   const rate = (r: PatternRecord) => (r.trades ? r.wins / r.trades : 0)
   return (
     <section>
-      <h3 className="h-section">What was happening when trades were placed</h3>
+      <h3 className="h-section">Game patterns at entry</h3>
       <p className="hint mt-1">
         Every trade, yours and the agent's, saves what was going on in the game: the bonus, foul trouble, runs, scoring bursts.
         Here is how trades went when each one was showing, next to all trades. The agent only watches these for now; a few
@@ -375,7 +348,7 @@ function Patterns({ rows }: { rows: PatternRecord[] }) {
   )
 }
 
-/* ───────────────────────── Is the model honest? ───────────────────────── */
+/* ───────────────────────── Predictions and outcomes ───────────────────────── */
 
 function Calibration({ rows }: { rows: LearningState['calibration'] }) {
   const used = rows.filter((r) => r.n > 0)
@@ -383,7 +356,7 @@ function Calibration({ rows }: { rows: LearningState['calibration'] }) {
   const scale = (v: number) => Math.min(1, Math.max(0, (v - lo) / (1 - lo || 1)))
   return (
     <section>
-      <h3 className="h-section">Is the model honest?</h3>
+      <h3 className="h-section">Predictions and outcomes</h3>
       <p className="hint mt-1">
         When it says a trade wins 95% of the time, does it? The bar is how often those trades really won; the white tick is
         what it predicted.
@@ -450,13 +423,9 @@ function Gym({ onDone }: { onDone: () => void }) {
 
   return (
     <section>
-      <div className="flex items-center gap-2">
-        <h3 className="h-section">Practice gym</h3>
-        <Badge tone="gold">Practice</Badge>
-      </div>
+      <h3 className="h-section">Practice gym</h3>
       <p className="hint mt-1 max-w-2xl">
-        Plays made-up fourth quarters at full speed so the agent can rehearse your rules. It only shapes how it trades in
-        practice mode; on real games it learns from real results alone.
+        Simulate fourth quarters to test the agent’s rules. These results only affect practice games.
       </p>
       <Card className="mt-3 p-5">
         <div className="flex flex-wrap items-end gap-5">
@@ -466,7 +435,7 @@ function Gym({ onDone }: { onDone: () => void }) {
               <span className="num text-sm font-semibold text-white">{episodes}</span>
             </div>
             <div className="mt-1.5">
-              <Slider value={episodes} min={10} max={500} step={10} onChange={setEpisodes} tone="#f4f4f5" disabled={busy} ariaLabel="Games to play" />
+              <Slider value={episodes} min={10} max={500} step={10} onChange={setEpisodes} tone="#ff9559" disabled={busy} ariaLabel="Games to play" />
             </div>
           </div>
           <Button variant="primary" size="md" onClick={run} loading={busy} className="shrink-0">
@@ -493,6 +462,7 @@ function Gym({ onDone }: { onDone: () => void }) {
 /* ───────────────────────── Tab ───────────────────────── */
 
 export default function LearningTab() {
+  const [view, setView] = useState('estimates')
   const tradeTick = useStore((s) => s.tradeTick)
   const connected = useStore((s) => s.connected)
   const [state, setState] = useState<LearningState | null>(null)
@@ -530,16 +500,29 @@ export default function LearningTab() {
   }
 
   return (
-    <div className="space-y-10">
-      <Totals t={state.totals} />
-      <Heatmap arms={state.arms} />
-      <div className="grid items-start gap-8 lg:grid-cols-2 [&>*]:min-w-0">
-        <ExitStyles arms={state.exit_arms} />
-        <Calibration rows={state.calibration} />
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="h-section">Learning</h2>
+        <Select aria-label="Learning report" value={view} onChange={(e) => setView(e.target.value)}>
+          <option value="estimates">Win estimates</option>
+          <option value="exits">Sales and accuracy</option>
+          <option value="patterns">Game patterns</option>
+          <option value="quarter">Quarter markets</option>
+          <option value="practice">Practice gym</option>
+        </Select>
       </div>
-      <Patterns rows={state.patterns ?? []} />
-      <Gym onDone={load} />
-      <QuarterBook data={state.quarters} />
+      {failed && <p className="hint text-gold">Unable to update results. Showing the last available data.</p>}
+      <Totals t={state.totals} />
+      {view === 'estimates' && <Heatmap arms={state.arms} />}
+      {view === 'exits' && (
+        <div className="grid items-start gap-6 lg:grid-cols-2 [&>*]:min-w-0">
+          <ExitStyles arms={state.exit_arms} />
+          <Calibration rows={state.calibration} />
+        </div>
+      )}
+      {view === 'patterns' && <Patterns rows={state.patterns ?? []} />}
+      {view === 'quarter' && <QuarterBook data={state.quarters} />}
+      <div hidden={view !== 'practice'}><Gym onDone={load} /></div>
     </div>
   )
 }

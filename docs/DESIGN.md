@@ -1,14 +1,14 @@
 # Courtside design guide
 
-The bar: someone who has never traded a prediction market should be able to open a game, understand where the line is and what a bet pays, and place it, without reading documentation. The reference points are Robinhood and Kalshi: one idea per screen, plain words, big numbers, very little chrome.
+Someone who has never traded a prediction market should be able to open a game, understand where the line is and what a bet pays, and place it, without reading documentation. Use one idea per screen, plain words and large, legible numbers.
 
 ## Principles
 
 1. **One primary thing per screen.** A page has one headline number or one job. Everything else is secondary and looks it.
 2. **Say it in words first.** "94% chance", "Pay $300, win $19", "Wins if the final total is under 250.5". Numbers without a sentence next to them are for people who already know what they mean.
 3. **Show the line.** Any place a strike appears, the user should be able to see where it sits relative to the score now, the betting line and the projection.
-4. **Progressive disclosure.** Model internals (edge, standard deviation, arm keys, exit profiles) live behind "Details" or on the Agent page's Learning tab, never in the main flow.
-5. **Calm.** Flat surfaces, hairline dividers, generous spacing. Colour means something: green is up or a win, red is down or a loss, amber is caution. Nothing glows, nothing is decorated.
+4. **Progressive disclosure.** Model internals (edge, standard deviation, arm keys, exit profiles) live behind "Details" or in Agent → More tools.
+5. **Calm.** Flat surfaces, hairline dividers, generous spacing. Orange marks the current selection and primary action. Green signals gains, red marks losses or live-money warnings and amber calls for caution.
 
 ## Words
 
@@ -18,47 +18,47 @@ The bar: someone who has never traded a prediction market should be able to open
 | price (94¢) and what it pays | ask, no_ask |
 | cushion ("10 points above the line") | buffer |
 | the line | reference, FanDuel total_line |
-| Practice mode / practice data | sim, simulated, paper (keep "Paper" only as the trading-mode badge) |
+| Paper trading for simulated funds, Practice games for simulated data | sim, paper data |
 | Agent | bot, engine |
 | Rules | playbook, strategy params |
 | "The agent bought…", "passed on…", "sold…" | entered, skipped, exited |
 | Under / Over, or `HOU -3.5` / `IND +3.5` (always from `yes_label` / `no_label` / `label`) | YES/NO, side |
 
-Sentence case everywhere. No ALL-CAPS micro labels, no monospace numbers (numbers are Inter with tabular figures: use the `num` class).
+Use sentence case and Inter with tabular figures (`num`) for numbers.
 
-## Look
+## Look and interaction
 
-- Page background `bg-ink-950`; cards `bg-ink-900` with `border-hair` and `rounded-xl2` (the `surface` class, or `<Card>`); inputs and selected rows `bg-ink-800`.
-- Text: `text-white` for the thing that matters, `text-slate-200` body, `text-mute` secondary, `text-dim` tertiary.
-- Type scale: page title `h-page` (26px semibold), section title `h-section` (16px semibold), body 14px, captions `label` / `hint` (12-13px). Hero numbers 36-44px semibold.
-- Buttons are pills (`<Button>`): `primary` (white) for the one main action on a screen, `outline` or `ghost` for the rest, `mint` to confirm a buy, `coral` for destructive.
-- Lists are rows, not grids of boxes: `row` + `row-hover` (hairline between, soft hover).
-- Page column: wrap page content in `page` (max 1180px, centred).
-- Green `mint`, red `coral`, amber `gold`. `peri` is reserved for the agent's own voice (its avatar dot, its chat bubbles) and used nowhere else.
-- Motion: short fades and number ticks only. No pulsing except the single "live" dot.
+- Wrap each screen in `page` and group its title and controls in `page-head`. The shared `frame` centres the content at a maximum width of 1220px including padding.
+- Use `surface` or `Card` for related content, `inset` for horizontal padding, and dividers for rows within a group. Keep the game cards easy to compare.
+- Use `h-page` for a page title, `h-section` for section headings and `hint` for supporting text. Reserve white for headings and key values.
+- Use the orange `primary` Button for the main action. Keep supporting actions quiet with `outline`, `ghost` or `text-link`.
+- Use a segmented control for a short choice, a select for longer lists and a disclosure for occasional tools or details. Show current limits before opening an editor. Validate related numbers together and save them explicitly.
+- Share the order form across sports. Show the outcome, cost, potential profit and risk before submission. Keep price details available. A changed quote or order invalidates the live review.
 
 ## Structure
 
-Top navigation bar (no side rail): **Markets · Portfolio · Agent · Settings**, with the Paper/Live badge, practice-data badge, buying power and the agent's state on the right.
+**Markets · Portfolio · Agent · Settings** stays consistent across screens. The header has the current trading mode and Help. The Markets switcher groups NBA games, Player props and Soccer.
 
-| Route | Page | Job |
-|---|---|---|
-| `/` | NBA | Tonight's games as simple cards: score, clock, the line, the projection. Agent one-liner on top. |
-| `/soccer` | Soccer | Its own account strip (paper cash, open P&L, settled record), league filter, matches grouped Live now / by day / Finished. Each card: crests, score and minute, Kalshi's home/draw/away prices with the model's chance under each, the goal line. Polls every 5s; no socket. |
-| `/soccer/:id` | Soccer match | Scoreboard with crests, the Agent card (Analyse and Show favs), Full match / 1st half markets (Who wins, Total goals, Winning margin) as Yes/No price pairs with the model's chance, your positions with Sell, What's happening (stat bars, goals and cards, commentary). Order panel on the right; a bottom sheet on phones. |
-| `/game/:id` | Game | Scoreboard, the Agent card (Analyse and Show favs side by side; Read and Favs views; folds to one line; never runs by itself), What's happening (patterns in sentences, team fouls, who is on the floor, box score), the line bar (or spread bar), markets list (Game total / Q1-Q4, Total / Spread), a chart of how the selected market has moved (game total, quarter total or quarter margin), sticky order panel on the right. |
-| `/portfolio` | Portfolio | Big account value and chart, open positions as rows, history. |
-| `/agent` | Agent | Tabs: Activity (what it did, in sentences, plus chat) · Rules · Memory · Learning. |
-| `/settings` | Settings | Mode, data, limits, connections. |
+| Route | Purpose |
+|---|---|
+| `/` | NBA overview with portfolio summary, agent status and game cards grouped by state. |
+| `/game/:id` | Scoreboard, period and market selection, line and prices. Expand the chart, game notes or agent details as needed. |
+| `/timing` | NBA timing windows and the reasoning behind each pick. |
+| `/props` | Player prop scanner, lineups, candidates and orders. |
+| `/soccer` | Separate soccer account, league filter and matches by state and date. |
+| `/soccer/:id` | Score, match period, market type, prices, positions and match details. |
+| `/portfolio` | Account value, performance chart, open positions and history. |
+| `/agent` | Agent status, Activity and Chat. More tools opens Analytics, Memory, Learning or Benchmarks. |
+| `/settings` | Trading mode, NBA data, agent limits, automation and connections. |
+| `/settings?section=agent` | NBA agent decisions and trading rules. |
+| `/settings?section=props` | Player prop settings, spending limits and order type. |
 
-`/brain` redirects to `/agent`.
+Older links to `/brain`, `/analytics`, `/benchmarks` and agent rules redirect to the corresponding screen.
 
 ## Phones
 
-Every screen must work at 320px wide with no sideways scrolling (check with `document.documentElement.scrollWidth === innerWidth`).
-
-- Below `md` (768px) the top navigation becomes a bottom tab bar; pages reserve room for it with `pb-tabbar`. Use `safe-bottom` on anything pinned to the bottom edge.
-- Below `lg` (1024px) the game page's order panel is a bottom sheet that opens when a price is tapped; dialogs are bottom sheets below `sm`.
-- Price buttons stack (name over price) on phones so two fit beside a strike.
-- Rows of chips or tabs that can outgrow the screen scroll sideways inside a `no-scrollbar` container instead of widening the page. Grid and flex children that hold text get `min-w-0`.
-- Touch targets are at least 44px tall; inputs are 16px so iOS does not zoom; nothing depends on hover.
+- Check every screen at 320px wide. The document should never scroll sideways.
+- Below 768px, move the four navigation links to the bottom. Reserve space with `pb-tabbar` and respect the safe area.
+- Show the order form beside the markets at 1024px and above. On smaller screens use a dialog, which becomes a bottom sheet below 640px.
+- Keep the selected price and any held lines visible when shortening a price list. Preserve access to the full list.
+- Aim for 44px touch targets, 16px inputs and visible keyboard focus. No interaction should depend on hover.

@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { ArrowDownRight, ArrowUpRight, ChevronDown } from 'lucide-react'
 import { useState } from 'react'
+import { Disclosure } from '../ui'
 import { periodLabel, teamColor } from '../../format'
 import type { Game, PatternNote, PlayerLine, TeamFloor, TeamSide } from '../../types'
 
@@ -24,11 +25,9 @@ export default function OnTheFloor({ game, players }: { game: Game; players: Pla
   const shown = showAllNotes ? notes : notes.slice(0, 3)
 
   return (
-    <section className="mt-8">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="h-section">What's happening</h2>
-        <span className="text-xs text-dim">{pat.source === 'practice' ? 'Practice game: made-up players' : 'From ESPN play-by-play'}</span>
-      </div>
+    <Disclosure className="surface inset" title="Game notes and players" summary={notes[0]?.text || 'Lineups, fouls and box score'}>
+      <div className="pb-5">
+        <p className="text-xs text-dim">{pat.source === 'practice' ? 'Simulated players and scores' : 'ESPN play-by-play'}</p>
 
       {notes.length > 0 ? (
         <ul className="mt-2">
@@ -83,7 +82,8 @@ export default function OnTheFloor({ game, players }: { game: Game; players: Pla
           ))}
         </p>
       )}
-    </section>
+      </div>
+    </Disclosure>
   )
 }
 

@@ -36,7 +36,7 @@ export default function FavsView({
     <div className={busy ? 'opacity-50 transition-opacity' : 'transition-opacity'}>
       {result.summary && <p className="text-[13px] leading-relaxed text-slate-300">{result.summary}</p>}
       {result.picks.length === 0 ? (
-        <p className="mt-3 rounded-xl bg-ink-800 px-4 py-3 text-[13px] text-mute">No liquid favorite with a positive edge right now.</p>
+        <p className="mt-3 rounded-xl bg-ink-800 px-4 py-3 text-[13px] text-mute">No picks meet the current price and confidence rules.</p>
       ) : (
         <ul className="mt-3 divide-y divide-white/[0.06] overflow-hidden rounded-xl bg-ink-800">
           {result.picks.map((p) => (
@@ -68,7 +68,7 @@ export default function FavsView({
         </ul>
       )}
       <p className="mt-3 text-[11px] leading-relaxed text-dim">
-        Picked {relTime(result.generated_at)}. The % is the agent's confidence; +¢ is how far the price sits below it. Prices move, so tap a pick to see it live before buying.
+        Updated {relTime(result.generated_at)}. The percentage shows the agent’s confidence. The amount in cents shows the difference from the asking price. Select a pick to review the current price.
       </p>
     </div>
   )

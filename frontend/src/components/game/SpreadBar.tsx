@@ -43,18 +43,6 @@ export default function SpreadBar({
   const R = Math.ceil(reach + 2)
   const x = (v: number) => ((Math.max(-R, Math.min(R, v)) + R) / (2 * R)) * 100
 
-  // Same label rules as the totals bar: keep end labels on screen, push close neighbours apart.
-  // `first` breaks ties: when two labels share a row and land on the same spot, the first
-  // one hangs left and the other hangs right, so they never print on top of each other.
-  const anchor = (self: number | null, other: number | null, first = false): 'center' | 'left' | 'right' => {
-    if (self == null) return 'center'
-    if (x(self) < 12) return 'left'
-    if (x(self) > 88) return 'right'
-    if (other == null || Math.abs(x(self) - x(other)) > 18) return 'center'
-    if (Math.abs(x(self) - x(other)) < 0.5) return first ? 'right' : 'left'
-    return self < other ? 'right' : 'left'
-  }
-
   const say = (m: number, round = false) => marginText(m, home.abbr, away.abbr, round)
 
   return (
@@ -82,7 +70,7 @@ export default function SpreadBar({
           {/* the tie */}
           <span className="absolute left-1/2 top-1/2 h-4 w-px -translate-x-1/2 -translate-y-1/2 bg-white/25" />
 
-          {held.map((h) => (
+          {Array.from(new Set(held)).map((h) => (
             <span
               key={h}
               className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-mint bg-ink-950"
@@ -92,19 +80,43 @@ export default function SpreadBar({
           ))}
 
           {now != null && (
-            <Marker x={x(now)} place="above" anchor={anchor(now, projected, true)} dot="bg-white" label="Now" value={say(now)} />
+            <Marker
+              x={x(now)}
+              place="above"
+              other={projected == null ? null : x(projected)}
+              first
+              dot="bg-white"
+              label="Now"
+              value={say(now)}
+            />
           )}
           {projected != null && (
-            <Marker x={x(projected)} place="above" anchor={anchor(projected, now)} dot="bg-white/50" label="Heading for" value={say(projected, true)} dim />
+            <Marker
+              x={x(projected)}
+              place="above"
+              other={now == null ? null : x(now)}
+              dot="bg-white/50"
+              label="Projected"
+              value={say(projected, true)}
+              dim
+            />
           )}
           {line != null && (
-            <Marker x={x(line)} place="below" anchor={anchor(line, pick?.threshold ?? null, true)} tick="bg-white" label="The line" value={say(line)} />
+            <Marker
+              x={x(line)}
+              place="below"
+              other={pick ? x(pick.threshold) : null}
+              first
+              tick="bg-white"
+              label="Line"
+              value={say(line)}
+            />
           )}
           {pick && (
             <Marker
               x={x(pick.threshold)}
               place="below"
-              anchor={anchor(pick.threshold, line)}
+              other={line == null ? null : x(line)}
               tick="bg-mint"
               label="Your pick"
               value={pick.label}
@@ -127,4 +139,3 @@ export default function SpreadBar({
     </div>
   )
 }
-

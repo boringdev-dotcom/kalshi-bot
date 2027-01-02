@@ -8,7 +8,7 @@ import { pct } from '../../format'
 import { useStore } from '../../store'
 import type { Game } from '../../types'
 import { AgentDot, RichText, ToolLines } from '../AgentChat'
-import { Spinner } from '../ui'
+import { Disclosure, Spinner } from '../ui'
 import FavsView from './Favs'
 
 type Tool = { name: string; summary: string }
@@ -183,7 +183,7 @@ export default function GameAnalysis({
   // The agent only works when you ask: nothing here starts a read or a pick by itself.
   const offline = anthropic === false
   const hasRead = turns.length > 0 || streaming
-  const hasFavs = !!favs || favsBusy
+  const hasFavs = !!favs || favsBusy || !!favsError
   const started = hasRead || hasFavs
   const toggle = (next: boolean) => {
     setOpen(next)
@@ -229,35 +229,38 @@ export default function GameAnalysis({
   const preview =
     current === 'favs'
       ? favsBusy
-        ? 'Picking favs…'
+        ? 'Finding picks…'
         : favs
           ? favs.picks.length
-            ? `${favs.picks.length} fav${favs.picks.length > 1 ? 's' : ''} · top: ${favs.picks[0].label} at ${pct(favs.picks[0].confidence)}`
-            : 'No favs right now'
+            ? `${favs.picks.length} pick${favs.picks.length > 1 ? 's' : ''} · top: ${favs.picks[0].label} at ${pct(favs.picks[0].confidence)}`
+            : 'No picks right now'
           : ''
       : streaming
         ? draft
           ? plain(draft)
           : 'Reading the game…'
         : plain(lastReply)
-  const subtitle = offline
-    ? 'Needs Claude: add an ANTHROPIC_API_KEY to the server.'
-    : (blurb ?? `Its read on this ${noun}, or its favourite bets: 85–90% sure and still priced to pay.`)
+  const subtitle = offline ? 'Analysis is currently offline.' : blurb ?? `Ask about the ${noun} or compare the agent’s picks.`
+  if (offline && !started) return (
+    <Disclosure title="Agent analysis" className="surface inset">
+      <p className="hint pb-4">Analysis is offline. <Link to="/settings" className="text-white underline underline-offset-2">Check connections</Link> to set up chat.</p>
+    </Disclosure>
+  )
 
   return (
-    <section className="mt-6 overflow-hidden rounded-2xl border border-hair bg-ink-900">
+    <section className="surface overflow-hidden">
       {/* header: who, and what it has to say; tap to fold once there is something to fold */}
       <div className={clsx('flex items-center gap-3 px-4 pt-4 sm:px-5', !open && 'pb-4')}>
         <AgentDot />
         <button
-          onClick={() => started && toggle(!open)}
-          className={clsx('min-w-0 flex-1 text-left', !started && 'cursor-default')}
-          aria-expanded={started ? open : undefined}
-          title={started ? (open ? 'Minimize' : 'Expand') : undefined}
+          onClick={() => toggle(!open)}
+          className="min-w-0 flex-1 text-left"
+          aria-expanded={open}
+          title={open ? 'Minimize' : 'Expand'}
         >
           <span className="flex items-center gap-1.5 text-[15px] font-semibold text-white">
-            Agent
-            {started && <ChevronDown size={15} className={clsx('text-mute transition-transform', open && 'rotate-180')} />}
+            Agent analysis
+            <ChevronDown size={15} className={clsx('ml-auto text-mute transition-transform', open && 'rotate-180')} />
           </span>
           <span className={clsx('mt-0.5 block text-[13px] leading-snug text-mute', !open && preview && 'line-clamp-2')}>
             {!open && preview ? (
@@ -277,10 +280,10 @@ export default function GameAnalysis({
           {/* the two things it can do, side by side */}
           <div className="grid grid-cols-2 gap-2 px-4 pb-4 pt-3.5 sm:px-5">
             <ActionButton onClick={analyse} disabled={streaming || offline} busy={streaming} primary={!hasRead} icon={hasRead ? <RotateCw size={14} /> : <Sparkles size={14} />}>
-              {hasRead ? 'Fresh read' : `Analyse ${noun}`}
+              {hasRead ? 'Fresh read' : `Analyze ${noun}`}
             </ActionButton>
             <ActionButton onClick={pickFavs} disabled={favsBusy || offline} busy={favsBusy} primary={!favs} icon={favs ? <RotateCw size={14} /> : <Star size={14} />}>
-              {favsBusy ? 'Picking…' : favs ? 'Refresh favs' : 'Show favs'}
+              {favsBusy ? 'Picking…' : favs ? 'Refresh picks' : 'Show picks'}
             </ActionButton>
           </div>
 
@@ -300,7 +303,7 @@ export default function GameAnalysis({
                         current === v ? 'text-white' : 'text-mute hover:text-white',
                       )}
                     >
-                      {v === 'read' ? 'Read' : `Favs${favs?.picks.length ? ` · ${favs.picks.length}` : ''}`}
+                      {v === 'read' ? 'Read' : `Picks${favs?.picks.length ? ` · ${favs.picks.length}` : ''}`}
                       {current === v && <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-white" />}
                     </button>
                   ))}
@@ -381,7 +384,7 @@ export default function GameAnalysis({
                     </div>
                     <p className="text-[11px] text-dim">
                       Each question sends the latest numbers. Also saved in{' '}
-                      <Link to="/agent" className="text-mute underline-offset-2 hover:text-white hover:underline">
+                      <Link to="/agent?tab=chat" className="text-mute underline-offset-2 hover:text-white hover:underline">
                         Agent chat
                       </Link>
                       .
@@ -417,8 +420,8 @@ function ActionButton({
       onClick={onClick}
       disabled={disabled}
       className={clsx(
-        'flex min-h-11 items-center justify-center gap-2 rounded-full px-3 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed',
-        primary ? 'bg-white text-ink-950 hover:bg-slate-200 disabled:bg-white/[0.08] disabled:text-dim' : 'bg-ink-800 text-slate-200 hover:bg-ink-700 disabled:text-dim',
+        'flex min-h-11 items-center justify-center gap-2 rounded-lg px-2 py-2 text-[13px] font-semibold transition-colors disabled:cursor-not-allowed',
+        primary ? 'bg-ink-700 text-white hover:bg-ink-600 disabled:bg-white/[0.08] disabled:text-dim' : 'bg-ink-800 text-slate-200 hover:bg-ink-700 disabled:text-dim',
       )}
     >
       {busy ? <Spinner size={13} /> : icon}

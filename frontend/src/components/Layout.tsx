@@ -1,152 +1,198 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import clsx from 'clsx'
-import { AlertTriangle, Bot, CheckCircle2, Clock, Goal, Info, LayoutGrid, Settings2, Wallet, X, XCircle, Zap } from 'lucide-react'
-import { useEffect, useRef } from 'react'
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { dayAndTime, money, pnlColor } from '../format'
+import {
+  AlertTriangle,
+  Bot,
+  ChartNoAxesColumn,
+  CheckCircle2,
+  ChevronRight,
+  CircleHelp,
+  FlaskConical,
+  Info,
+  Settings,
+  Wallet,
+  X,
+  XCircle,
+} from 'lucide-react'
+import { Suspense, useEffect, useRef, useState } from 'react'
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { dayAndTime } from '../format'
 import { useStore, type Toast } from '../store'
-import type { AgentStatus } from '../types'
-import { LiveDot, Spinner, Ticker } from './ui'
+import type { AgentStatus, AppState } from '../types'
+import { Dialog, LiveDot, Skeleton, Spinner } from './ui'
 
 const NAV = [
-  { to: '/', label: 'NBA', key: 'm', icon: LayoutGrid },
-  { to: '/props', label: 'Props', key: 'r', icon: Zap },
-  { to: '/timing', label: 'Timing', key: 't', icon: Clock },
-  { to: '/soccer', label: 'Soccer', key: 'f', icon: Goal },
+  { to: '/', label: 'Markets', key: 'm', icon: ChartNoAxesColumn },
   { to: '/portfolio', label: 'Portfolio', key: 'p', icon: Wallet },
   { to: '/agent', label: 'Agent', key: 'a', icon: Bot },
-  { to: '/settings', label: 'Settings', key: 's', icon: Settings2 },
+  { to: '/settings', label: 'Settings', key: 's', icon: Settings },
 ]
 
-const isActive = (to: string, pathname: string) =>
-  to === '/' ? pathname === '/' || pathname.startsWith('/game') : pathname.startsWith(to)
+const SHORTCUTS = [
+  ...NAV,
+  { to: '/props', label: 'Player props', key: 'r' },
+  { to: '/timing', label: 'Timing', key: 't' },
+  { to: '/soccer', label: 'Soccer', key: 'f' },
+]
 
-/** How the agent's state is shown wherever it appears. */
-export const agentTone: Record<AgentStatus['state'], { color: string; label: string }> = {
-  paused: { color: '#6f7179', label: 'Paused' },
-  idle: { color: '#8fa3ff', label: 'Waiting' },
-  watching: { color: '#8fa3ff', label: 'Watching' },
-  acting: { color: '#19c37d', label: 'Trading' },
+const agentTone: Record<AgentStatus['state'], { color: string; label: string }> = {
+  paused: { color: '#939aa8', label: 'Paused' },
+  idle: { color: '#f1bf65', label: 'Waiting' },
+  watching: { color: '#51d8a2', label: 'Watching' },
+  acting: { color: '#51d8a2', label: 'Trading' },
+}
+
+export const atDailyLimit = (app: AppState) =>
+  app.settings.agent_enabled && app.account.pnl_today <= -Math.abs(app.settings.max_daily_loss)
+
+export function agentStatus(app: AppState) {
+  if (!app.settings.agent_enabled) return agentTone.paused
+  if (atDailyLimit(app)) return { color: '#f1bf65', label: 'Limit reached' }
+  return agentTone[app.agent.state]
 }
 
 function Logo() {
   return (
-    <Link to="/" className="flex items-center gap-2.5" aria-label="Courtside home">
-      <span className="flex h-7 w-7 items-center justify-center rounded-full bg-white">
-        <span className="h-2.5 w-2.5 rounded-full bg-ink-950" />
-      </span>
-      <span className="text-[17px] font-semibold tracking-tight text-white">Courtside</span>
+    <Link to="/" className="flex shrink-0 items-center gap-2.5" aria-label="Courtside home">
+      <img src="/courtside.svg" width="34" height="34" alt="" className="size-8 sm:size-[35px]" />
+      <span className="text-[20px] font-bold tracking-[-0.045em] text-white sm:text-[22px]">Courtside</span>
     </Link>
   )
 }
 
-/** Paper or live, and whether the games are practice games. The two facts a user must never be unsure of. */
-function ModeBadges() {
+function Mode() {
   const settings = useStore((s) => s.app?.settings)
+  const demo = useStore((s) => s.app?.health.kalshi_env === 'demo')
   if (!settings) return null
   const live = settings.trading_mode === 'live'
   return (
-    <div className="flex items-center gap-1.5">
-      <Link
-        to="/settings"
-        title={live ? 'Orders go to your real Kalshi account' : 'Pretend money: no real orders are sent'}
-        className={clsx(
-          'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium',
-          live ? 'bg-coral/15 text-coral' : 'bg-white/[0.07] text-slate-200',
-        )}
-      >
-        {live && <LiveDot color="#f2594b" size={6} />}
-        {live ? 'Live money' : 'Paper'}
-      </Link>
-      {settings.data_source === 'sim' && (
-        <Link
-          to="/settings"
-          title="These are practice games with made-up scores and prices"
-          className="hidden whitespace-nowrap rounded-full bg-gold/[0.13] px-2.5 py-1 text-xs font-medium text-gold lg:inline-flex"
-        >
-          Practice games
-        </Link>
+    <Link
+      to="/settings"
+      title={live ? 'Orders go to your Kalshi account' : 'Paper orders use simulated money'}
+      className={clsx(
+        'flex min-h-9 items-center gap-1.5 whitespace-nowrap sm:gap-2 rounded-lg border px-2.5 text-[13px] font-medium transition-colors sm:px-3',
+        live ? 'border-coral/30 bg-coral/10 text-coral hover:bg-coral/20' : 'border-hair2 text-slate-200 hover:bg-ink-800',
       )}
-    </div>
+    >
+      {live ? <LiveDot color="#ff7b7e" /> : <FlaskConical size={15} className="text-mute" />}
+      {live ? (
+        demo ? (
+          'Live · Demo'
+        ) : (
+          'Live money'
+        )
+      ) : (
+        <span>
+          Paper<span className="max-[369px]:sr-only"> trading</span>
+        </span>
+      )}
+      <ChevronRight size={14} className="hidden text-mute lg:block" />
+    </Link>
   )
 }
 
-/** Phone navigation: a tab bar along the bottom, where a thumb can reach it. */
-function TabBar() {
-  const { pathname } = useLocation()
+function Help() {
+  const [open, setOpen] = useState(false)
   return (
-    <nav className="safe-bottom fixed inset-x-0 bottom-0 z-40 border-t border-hair bg-ink-950/95 backdrop-blur md:hidden">
-      <div className="grid h-16 grid-cols-7">
-        {NAV.map((n) => {
-          const active = isActive(n.to, pathname)
-          const Icon = n.icon
-          return (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              className={clsx('flex flex-col items-center justify-center gap-1 text-[11px] font-medium', active ? 'text-white' : 'text-dim')}
-            >
-              <Icon size={21} strokeWidth={active ? 2.2 : 1.8} />
-              {n.label}
-            </NavLink>
-          )
-        })}
-      </div>
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-label="How Courtside works"
+        title="How Courtside works"
+        className="icon-button -mr-2"
+      >
+        <CircleHelp size={19} />
+      </button>
+      <Dialog open={open} onClose={() => setOpen(false)} title="How Courtside works" width={480}>
+        <div className="space-y-4 text-[13px] leading-relaxed text-mute">
+          <div>
+            <h3 className="mb-1 text-sm font-semibold text-white">Trading mode and games</h3>
+            Paper trading uses simulated money with real or practice games. Practice games simulate scores and prices too.
+            Live trading sends orders to the connected Kalshi account.
+          </div>
+          <div>
+            <h3 className="mb-1 text-sm font-semibold text-white">Read the board</h3>
+            The line is the market’s expected total for both teams. Projected is the model’s estimate. Open a game to
+            compare full-game and quarter prices.
+          </div>
+          <div>
+            <h3 className="mb-1 text-sm font-semibold text-white">Choose a price</h3>
+            Under means you expect fewer points than the number you choose. Over means more. A winning contract pays $1. A
+            losing contract pays $0. Check the cost and fees before placing an order.
+          </div>
+          <div>
+            <h3 className="mb-1 text-sm font-semibold text-white">Manage your orders</h3>
+            Portfolio shows NBA and soccer positions and results. Player props has a separate order list and budget. Use
+            Settings to manage limits for each agent.
+          </div>
+          <div className="hidden border-t border-hair pt-4 md:block">
+            <h3 className="mb-3 text-sm font-semibold text-white">Keyboard shortcuts</h3>
+            <div className="grid grid-cols-2 gap-x-8 gap-y-2">
+              {SHORTCUTS.map((item) => (
+                <div key={item.key} className="flex items-center justify-between gap-2">
+                  {item.label}
+                  <kbd className="rounded border border-hair2 bg-ink-800 px-1.5 text-xs uppercase text-slate-200">
+                    G {item.key}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </Dialog>
+    </>
+  )
+}
+
+function Navigation({ mobile = false }: { mobile?: boolean }) {
+  const { pathname } = useLocation()
+  const current = NAV.find((item) => item.to === pathname) ?? NAV[0]
+  return (
+    <nav
+      aria-label="Main"
+      className={
+        mobile
+          ? 'safe-bottom fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-hair2 bg-ink-950/95 backdrop-blur-lg md:hidden'
+          : 'ml-2 hidden h-full items-center gap-5 md:flex lg:ml-12 lg:gap-8'
+      }
+    >
+      {NAV.map(({ to, label, icon: Icon }) => {
+        const active = current.to === to
+        return (
+          <Link
+            key={to}
+            to={to}
+            aria-current={active ? 'page' : undefined}
+            className={clsx(
+              'relative flex items-center justify-center font-medium transition-colors hover:text-white',
+              mobile ? 'h-16 flex-col gap-1 text-[11px]' : 'h-full gap-2 text-sm',
+              active ? (mobile ? 'text-accent' : 'text-white') : 'text-mute',
+            )}
+          >
+            <Icon
+              size={mobile ? 20 : 17}
+              strokeWidth={active ? 2.2 : 1.8}
+              className={clsx(!mobile && 'hidden lg:block', active && 'text-accent')}
+            />
+            {label}
+            {!mobile && active && <span className="absolute inset-x-0 bottom-0 h-[2px] bg-accent" />}
+          </Link>
+        )
+      })}
     </nav>
   )
 }
 
 function TopNav() {
-  const app = useStore((s) => s.app)
-  const account = app?.account
-  const agent = app?.agent
-  const tone = agent ? agentTone[agent.state] : agentTone.paused
-  const { pathname } = useLocation()
-
   return (
-    <header className="sticky top-0 z-40 border-b border-hair bg-ink-950/90 backdrop-blur">
-      <div className="mx-auto flex h-14 max-w-[1180px] items-center gap-3 px-4 sm:px-8 md:h-16 md:gap-6">
+    <header className="sticky top-0 z-40 border-b border-hair bg-ink-950/95 backdrop-blur-lg">
+      <div className="frame flex h-[60px] items-center gap-3 md:h-[72px]">
         <Logo />
-        <nav className="hidden items-center gap-1 md:flex">
-          {NAV.map((n) => {
-            const active = isActive(n.to, pathname)
-            return (
-              <NavLink
-                key={n.to}
-                to={n.to}
-                className={clsx(
-                  'rounded-full px-2.5 py-2 text-sm font-medium transition-colors md:px-3.5',
-                  active ? 'bg-white/[0.08] text-white' : 'text-mute hover:text-white',
-                )}
-              >
-                {n.label}
-              </NavLink>
-            )
-          })}
-        </nav>
-
-        <div className="ml-auto flex shrink-0 items-center gap-3 md:gap-4">
-          <ModeBadges />
-          <Link
-            to="/agent"
-            title={agent?.focus || 'Agent'}
-            className="hidden items-center gap-2 whitespace-nowrap rounded-full px-2 py-1 text-xs text-mute transition-colors hover:text-white lg:flex"
-          >
-            <LiveDot color={tone.color} pulse={agent?.state === 'acting'} size={7} />
-            Agent {agent ? tone.label.toLowerCase() : ''}
-          </Link>
-          <Link to="/portfolio" className="shrink-0 whitespace-nowrap text-right leading-tight" title="Your account">
-            {account ? (
-              <>
-                <Ticker value={account.equity} format={(n) => money(n)} flash={false} className="block text-sm font-semibold text-white" />
-                <span className={clsx('num block text-xs', pnlColor(account.pnl_today))}>
-                  {money(account.pnl_today, { sign: true })} today
-                </span>
-              </>
-            ) : (
-              <div className="skeleton h-8 w-20" />
-            )}
-          </Link>
+        <Navigation />
+        <div className="ml-auto flex items-center gap-1 lg:gap-3">
+          <Mode />
+          <Help />
         </div>
       </div>
     </header>
@@ -160,7 +206,7 @@ const toastIcon = {
   error: <XCircle size={16} className="text-coral" />,
 }
 
-function ToastItem({ t }: { t: Toast }) {
+function ToastItem({ t, compact }: { t: Toast; compact: boolean }) {
   const dismiss = useStore((s) => s.dismissToast)
   return (
     <motion.div
@@ -169,14 +215,18 @@ function ToastItem({ t }: { t: Toast }) {
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 8 }}
       transition={{ duration: 0.18 }}
-      className="pointer-events-auto flex w-full items-start gap-3 rounded-2xl border border-hair bg-ink-800 p-3.5 shadow-lift md:w-[340px]"
+      role={t.level === 'error' ? 'alert' : 'status'}
+      className={clsx(
+        'pointer-events-auto w-full items-start gap-2.5 rounded-xl border border-hair2 bg-ink-800 p-3 shadow-lift md:w-[340px] md:p-3.5',
+        compact ? 'hidden md:flex' : 'flex',
+      )}
     >
       <div className="mt-0.5">{toastIcon[t.level]}</div>
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-semibold text-white">{t.title}</div>
-        {t.body && <div className="mt-0.5 text-[13px] leading-snug text-mute">{t.body}</div>}
+        {t.body && <div className="mt-0.5 break-words text-[13px] leading-snug text-mute">{t.body}</div>}
       </div>
-      <button onClick={() => dismiss(t.id)} className="text-dim hover:text-white" aria-label="Dismiss">
+      <button onClick={() => dismiss(t.id)} className="icon-button -mr-2 -mt-2" aria-label="Dismiss">
         <X size={14} />
       </button>
     </motion.div>
@@ -185,11 +235,14 @@ function ToastItem({ t }: { t: Toast }) {
 
 function Toasts() {
   const toasts = useStore((s) => s.toasts)
+  // Keep the newest notice on small screens, prioritizing errors over routine updates.
+  const priority = [...toasts].reverse().find((t) => t.level === 'error') ?? toasts[toasts.length - 1]
+  const recent = priority ? [...toasts.filter((t) => t !== priority).slice(-2), priority] : []
   return (
-    <div className="pointer-events-none fixed inset-x-3 bottom-[calc(80px+env(safe-area-inset-bottom))] z-[60] flex flex-col items-stretch gap-2 md:inset-x-auto md:bottom-5 md:right-5 md:items-end">
+    <div className="pointer-events-none fixed inset-x-3 top-[68px] z-[60] flex flex-col items-stretch gap-2 md:inset-x-auto md:top-[84px] md:right-5 md:items-end">
       <AnimatePresence initial={false}>
-        {toasts.slice(-3).map((t) => (
-          <ToastItem key={t.id} t={t} />
+        {recent.map((t) => (
+          <ToastItem key={t.id} t={t} compact={priority?.id !== t.id} />
         ))}
       </AnimatePresence>
     </div>
@@ -223,11 +276,21 @@ function LocationNotice() {
   if (!here || here.state === 'ok') return null
   const expired = here.state === 'expired'
   return (
-    <div className={clsx('border-b border-hair px-4 py-2 text-center text-[13px]', expired ? 'bg-coral/[0.08] text-coral' : 'bg-gold/[0.08] text-gold')}>
+    <div
+      className={clsx(
+        'border-b border-hair px-4 py-2 text-center text-[13px]',
+        expired ? 'bg-coral/[0.08] text-coral' : 'bg-gold/[0.08] text-gold',
+      )}
+    >
       {expired || !here.expires_at
         ? 'Kalshi is refusing live buys until you verify your location again.'
         : `Kalshi's location check runs out ${dayAndTime(here.expires_at)}. Live buys stop then.`}{' '}
-      <a href="https://kalshi.com/account/profile" target="_blank" rel="noreferrer" className="whitespace-nowrap font-medium underline underline-offset-2">
+      <a
+        href="https://kalshi.com/account/profile"
+        target="_blank"
+        rel="noreferrer"
+        className="whitespace-nowrap font-medium underline underline-offset-2"
+      >
         Verify on kalshi.com
       </a>
       , under API keys.
@@ -242,7 +305,12 @@ function useNavKeys() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
+      if (
+        el?.closest('input, textarea, select, [role="dialog"], dialog') ||
+        el?.isContentEditable ||
+        document.querySelector('dialog[open]')
+      )
+        return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const k = e.key.toLowerCase()
       if (k === 'g') {
@@ -250,7 +318,7 @@ function useNavKeys() {
         return
       }
       if (Date.now() - armed.current < 900) {
-        const hit = NAV.find((n) => n.key === k)
+        const hit = SHORTCUTS.find((n) => n.key === k)
         if (hit) navigate(hit.to)
         armed.current = 0
       }
@@ -265,42 +333,30 @@ export default function Layout() {
   const app = useStore((s) => s.app)
   const { pathname } = useLocation()
   useEffect(() => {
-    window.scrollTo({ top: 0 }) // newer browsers return a promise here, so do not hand it back to React
+    window.scrollTo({ top: 0 })
+    const current = SHORTCUTS.find((item) => item.to === pathname)
+    document.title = (current?.label ?? (pathname.startsWith('/soccer/') ? 'Soccer' : 'NBA game')) + ' · Courtside'
   }, [pathname])
   return (
     <div className="min-h-full">
       <TopNav />
       <ConnectionNotice />
       <LocationNotice />
-      <main className="pb-tabbar md:pb-0">{app ? <Outlet /> : null}</main>
-      <TabBar />
+      <main className="pb-tabbar md:pb-0">
+        {app && (
+          <Suspense
+            fallback={
+              <div role="status" aria-label="Loading page" className="page">
+                <Skeleton className="h-48 w-full" />
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
+        )}
+      </main>
+      <Navigation mobile />
       <Toasts />
-    </div>
-  )
-}
-
-/** Standard page frame: centred column, a title, and one line saying what the page is for. */
-export function Page({
-  title,
-  subtitle,
-  right,
-  children,
-}: {
-  title: string
-  subtitle?: string
-  right?: React.ReactNode
-  children: React.ReactNode
-}) {
-  return (
-    <div className="page">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="h-page">{title}</h1>
-          {subtitle && <p className="hint mt-1">{subtitle}</p>}
-        </div>
-        {right}
-      </div>
-      {children}
     </div>
   )
 }

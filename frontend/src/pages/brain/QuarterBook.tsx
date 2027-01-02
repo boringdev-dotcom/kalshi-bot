@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { Binoculars, Receipt } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Badge, Card, Empty, Meter, Segmented, Stat } from '../../components/ui'
+import { Badge, Card, Empty, Meter, Select, Stat } from '../../components/ui'
 import { cents, money, pct, pnlColor, segmentLabel, signedPct } from '../../format'
 import type { MarketKind, QuarterCell, QuarterLearning, Segment, Side } from '../../types'
 
@@ -152,66 +152,45 @@ export default function QuarterBook({ data }: { data: QuarterLearning | undefine
     <section>
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="h-section">Quarter markets</h3>
-        <Badge>Watching, not trading</Badge>
+        <Badge>Observation only</Badge>
       </div>
       <p className="hint mt-1 max-w-2xl">
-        The agent does not trade quarter totals or spreads. It writes down their prices shortly after each quarter starts and
-        again with about six minutes left, then checks which side won. This is the record to look at before ever letting it
-        trade them.
+        The agent records prices at the start and midpoint of each quarter, then checks which side won.
       </p>
 
       <Card className="mt-3 overflow-hidden">
-        <div className="grid grid-cols-3 gap-4 p-5">
-          <Stat label="Prices recorded" sub="snapshots taken">
+        <div className="grid grid-cols-3 gap-3 p-4 sm:p-5">
+          <Stat label="Prices">
             {q.observations.toLocaleString()}
           </Stat>
-          <Stat label="Checked" sub="compared with the result">
+          <Stat label="Settled">
             {q.settled.toLocaleString()}
           </Stat>
-          <Stat label="Games" sub="with a quarter watched">
+          <Stat label="Games">
             {q.games.toLocaleString()}
           </Stat>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-t border-hair px-5 py-3">
-          <span className="mr-1 text-sm font-semibold text-white">What paid</span>
-          <Segmented<QuarterFilter>
-            id="qb-quarter"
-            value={quarter}
-            onChange={setQuarter}
-            options={[
-              { value: 'all', label: 'All' },
-              { value: 'q1', label: 'Q1' },
-              { value: 'q2', label: 'Q2' },
-              { value: 'q3', label: 'Q3' },
-              { value: 'q4', label: 'Q4' },
-            ]}
-          />
-          <Segmented<MarketKind>
-            id="qb-kind"
-            value={kind}
-            onChange={setKind}
-            options={[
-              { value: 'total', label: 'Total' },
-              { value: 'spread', label: 'Spread' },
-            ]}
-          />
-          <Segmented<'open' | 'mid'>
-            id="qb-checkpoint"
-            value={checkpoint}
-            onChange={setCheckpoint}
-            options={[
-              { value: 'open', label: 'At the start' },
-              { value: 'mid', label: 'About 6:00 left' },
-            ]}
-          />
+          <Select aria-label="Quarter" value={quarter} onChange={(e) => setQuarter(e.target.value as QuarterFilter)}>
+            <option value="all">All quarters</option>
+            {['q1', 'q2', 'q3', 'q4'].map((q) => <option key={q} value={q}>{q.toUpperCase()}</option>)}
+          </Select>
+          <Select aria-label="Market type" value={kind} onChange={(e) => setKind(e.target.value as MarketKind)}>
+            <option value="total">Totals</option>
+            <option value="spread">Spreads</option>
+          </Select>
+          <Select aria-label="Price snapshot" value={checkpoint} onChange={(e) => setCheckpoint(e.target.value as typeof checkpoint)}>
+            <option value="open">At the start</option>
+            <option value="mid">About 6:00 left</option>
+          </Select>
         </div>
 
         {cells.length === 0 ? (
           <Empty
             icon={<Binoculars size={18} />}
             title="Nothing checked yet"
-            body="This fills in as quarters finish. A night of games is enough to start seeing a pattern, and a couple of weeks to start trusting one."
+            body="Results appear when quarters finish."
           />
         ) : rows.length === 0 ? (
           <Empty

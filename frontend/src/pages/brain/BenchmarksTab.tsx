@@ -1,9 +1,9 @@
 import clsx from 'clsx'
 import { motion } from 'framer-motion'
-import { ArrowDownRight, ArrowUpRight, Gauge, ShieldCheck, Sparkles, TrendingUp, Zap } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api, ApiError } from '../../api'
-import { Badge, Card, Empty, SectionTitle, Segmented, Skeleton, Stat } from '../../components/ui'
+import { Badge, Card, Empty, SectionTitle, Select, Skeleton, Stat } from '../../components/ui'
 import type { BenchmarksPayload, FavsLogPayload, FrontierModelResult, WeeklyBenchmarkRun } from '../../types'
 
 type FrontierMetric = 'mae' | 'pnl' | 'win_rate' | 'logloss' | 'speed'
@@ -41,7 +41,7 @@ function fmtCents(v: number, sign = true): string {
   return `${s}${v.toFixed(1)}¢`
 }
 
-/* ───────────────────────── 1. Cursor-style Frontier Bar Chart ───────────────────────── */
+/* ───────────────────────── 1. Model ranking ───────────────────────── */
 
 function FrontierLeaderboard({ models, currentVersion }: { models: FrontierModelResult[]; currentVersion: string }) {
   const [metric, setMetric] = useState<FrontierMetric>('mae')
@@ -152,31 +152,25 @@ function FrontierLeaderboard({ models, currentVersion }: { models: FrontierModel
     <Card className="p-5 sm:p-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-[17px] font-semibold tracking-tight text-white">
-              {currentVersion} vs. frontier LLMs
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="h-section">
+              {currentVersion} and other models
             </h2>
-            <Badge tone="mint">50 unseen Q4 games</Badge>
+
           </div>
           <p className="hint mt-1">{meta[metric].subtitle}</p>
         </div>
         <span className="text-xs font-medium text-mute">{meta[metric].hint}</span>
       </div>
 
-      <div className="mt-4 overflow-x-auto pb-1">
-        <Segmented<FrontierMetric>
-          id="bench-frontier-metric"
-          size="sm"
-          value={metric}
-          onChange={setMetric}
-          options={[
-            { value: 'mae', label: 'Score error' },
-            { value: 'pnl', label: 'Betting P&L' },
-            { value: 'win_rate', label: 'Win rate' },
-            { value: 'logloss', label: 'Calibration' },
-            { value: 'speed', label: 'Speed' },
-          ]}
-        />
+      <div className="mt-4 pb-1">
+        <Select aria-label="Comparison metric" value={metric} onChange={(e) => setMetric(e.target.value as FrontierMetric)}>
+          <option value="mae">Score error</option>
+          <option value="pnl">Betting P&amp;L</option>
+          <option value="win_rate">Win rate</option>
+          <option value="logloss">Calibration</option>
+          <option value="speed">Speed</option>
+        </Select>
       </div>
 
       <div className="mt-5 space-y-2.5">
@@ -188,7 +182,7 @@ function FrontierLeaderboard({ models, currentVersion }: { models: FrontierModel
             <div
               key={m.id}
               className={clsx(
-                'rounded-xl border px-3.5 py-2.5 transition-colors',
+                'rounded-lg border px-3 py-2.5 transition-colors',
                 isApollo
                   ? 'border-mint/35 bg-mint/[0.06]'
                   : 'border-hair bg-white/[0.015] hover:bg-white/[0.03]',
@@ -197,7 +191,7 @@ function FrontierLeaderboard({ models, currentVersion }: { models: FrontierModel
               <div className="mb-1.5 flex items-center justify-between gap-2 text-[13px]">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="num w-4 text-xs text-dim">{i + 1}</span>
-                  <span className={clsx('truncate font-medium', isApollo ? 'text-white' : 'text-slate-200')}>
+                  <span className={clsx('break-words font-medium', isApollo ? 'text-white' : 'text-slate-200')}>
                     {m.name}
                   </span>
                   <span className="hidden text-[11px] text-dim sm:inline">{m.provider}</span>
@@ -376,7 +370,7 @@ function WeeklyProgressChart({ runs }: { runs: WeeklyBenchmarkRun[] }) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[17px] font-semibold tracking-tight text-white">Weekly model progress</h2>
+            <h2 className="h-section">Weekly model progress</h2>
             {delta != null && prev && (
               <Badge tone={improved ? 'mint' : 'coral'}>
                 {improved ? <ArrowUpRight size={12} /> : <ArrowDownRight size={12} />}
@@ -394,20 +388,14 @@ function WeeklyProgressChart({ runs }: { runs: WeeklyBenchmarkRun[] }) {
         )}
       </div>
 
-      <div className="mt-4 overflow-x-auto pb-1">
-        <Segmented<WeeklyMetric>
-          id="bench-weekly-metric"
-          size="sm"
-          value={metric}
-          onChange={setMetric}
-          options={[
-            { value: 'q4_rmse', label: 'Q4 error' },
-            { value: 'all_q_rmse', label: 'All-Q error' },
-            { value: 'watch_pnl', label: 'Watch gain' },
-            { value: 'watch_prec', label: 'Watch precision' },
-            { value: 'ultra_win', label: 'Top-pick win %' },
-          ]}
-        />
+      <div className="mt-4 pb-1">
+        <Select aria-label="Weekly metric" value={metric} onChange={(e) => setMetric(e.target.value as WeeklyMetric)}>
+          <option value="q4_rmse">Q4 error</option>
+          <option value="all_q_rmse">All quarters</option>
+          <option value="watch_pnl">Early sale gain</option>
+          <option value="watch_prec">Early sale precision</option>
+          <option value="ultra_win">Top-pick win rate</option>
+        </Select>
       </div>
 
       <div className="mt-4 w-full overflow-hidden rounded-xl border border-hair bg-ink-950/60 p-3">
@@ -563,7 +551,7 @@ function FrontierScatter({ models }: { models: FrontierModelResult[] }) {
     <Card className="p-5 sm:p-6">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <h2 className="text-[17px] font-semibold tracking-tight text-white">Speed vs. accuracy frontier</h2>
+          <h2 className="h-section">Speed and accuracy</h2>
           <p className="hint mt-1">Top-left is ideal: lowest score error and fastest live inference.</p>
         </div>
         <Badge tone="mint">↖ Better</Badge>
@@ -724,14 +712,14 @@ function HoldoutBreakdown({ data }: { data: BenchmarksPayload }) {
             </Badge>
           }
         >
-          Every NBA market (unseen holdout)
+          NBA test results by market
         </SectionTitle>
-        <p className="hint mt-1">Apollo v2 beats the old league formula across every single market type.</p>
+        <p className="hint mt-1">Compare errors against the previous league model. Lower values are better.</p>
         <div className="mt-4 divide-y divide-hair">
           {marketRows.map((r) => {
             const base = r.base!
             const apollo = r.apollo!
-            const pctGain = ((base - apollo) / base) * 100
+            const pctGain = base ? ((apollo - base) / base) * 100 : null
             const decimals = r.unit === 'LL' ? 4 : 2
             return (
               <div key={r.label} className="flex items-center justify-between gap-3 py-2.5 text-[13px]">
@@ -739,8 +727,8 @@ function HoldoutBreakdown({ data }: { data: BenchmarksPayload }) {
                 <div className="flex items-center gap-3">
                   <span className="num text-xs text-dim line-through">{base.toFixed(decimals)}</span>
                   <span className="num font-semibold text-white">{apollo.toFixed(decimals)}</span>
-                  <Badge tone="mint" className="num">
-                    -{pctGain.toFixed(1)}%
+                  <Badge tone={pctGain == null ? 'slate' : pctGain <= 0 ? 'mint' : 'coral'} className="num">
+                    {pctGain != null ? `${pctGain.toFixed(1)}%` : '—'}
                   </Badge>
                 </div>
               </div>
@@ -830,7 +818,7 @@ function ComparisonTable({ models }: { models: FrontierModelResult[] }) {
   return (
     <Card className="overflow-hidden">
       <div className="border-b border-hair px-5 py-4">
-        <h2 className="text-[15px] font-semibold text-white">All models head-to-head</h2>
+        <h2 className="text-[15px] font-semibold text-white">All model results</h2>
         <p className="hint mt-0.5">Identical 50 unseen 2026 Q4 games (88.0% actual under rate).</p>
       </div>
       <div className="overflow-x-auto">
@@ -907,9 +895,9 @@ function ShowFavsAuditLog({ log }: { log: FavsLogPayload | null }) {
     <Card className="overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hair px-5 py-4">
         <div>
-          <h2 className="text-[15px] font-semibold text-white">Live Show favs audit log</h2>
+          <h2 className="text-[15px] font-semibold text-white">Pick history</h2>
           <p className="hint mt-0.5">
-            Every Show favs pick saved with exact clock, score, ask, and Apollo reason — auto-graded when each quarter/game ends.
+            The app saves picks from real games and compares them with the final result.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -931,7 +919,7 @@ function ShowFavsAuditLog({ log }: { log: FavsLogPayload | null }) {
 
       {log.items.length === 0 ? (
         <div className="px-5 py-6 text-xs text-dim">
-          No live Show favs picks logged yet. Every time you press Show favs on a real game, each pick will appear here and auto-grade once finished.
+          No picks saved yet. Use Show picks on a real game to see them here.
         </div>
       ) : (
         <div className="divide-y divide-hair">
@@ -985,7 +973,8 @@ function ShowFavsAuditLog({ log }: { log: FavsLogPayload | null }) {
 
 export default function BenchmarksTab() {
   const [data, setData] = useState<BenchmarksPayload | null>(null)
-  const [favsLog, setFavsLog] = useState<FavsLogPayload | null>(null)
+  const [view, setView] = useState('models')
+  const [favsLog, setFavsLog] = useState<FavsLogPayload | null>()
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -1004,7 +993,7 @@ export default function BenchmarksTab() {
         if (alive) setFavsLog(res)
       })
       .catch(() => {
-        /* non-fatal */
+        if (alive) setFavsLog(null)
       })
     return () => {
       alive = false
@@ -1028,98 +1017,43 @@ export default function BenchmarksTab() {
 
   const apollo = data.frontier_models.find((m) => m.kind === 'apollo')
   const latestRun = data.weekly_runs[data.weekly_runs.length - 1]
-  const runnerUpPnl = data.frontier_models
-    .filter((m) => m.kind === 'llm')
-    .sort((a, b) => b.edge_pnl_cents - a.edge_pnl_cents)[0]
-
   return (
     <div className="space-y-5">
-      {/* Header strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-mint/25 bg-mint/[0.05] px-5 py-4">
-        <div className="flex items-center gap-3">
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-mint/15 text-mint">
-            <Sparkles size={18} />
-          </span>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[15px] font-semibold text-white">{data.current_version}</span>
-              <Badge tone="mint">Active live model</Badge>
-              <span className="text-xs text-dim">Updated {data.updated_at}</span>
-            </div>
-            <p className="mt-0.5 text-xs text-mute">
-              Weekly benchmark tracker — updated after each retrain to verify real out-of-sample gains.
-            </p>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="h-section">{data.current_version} benchmarks</h2>
+          <p className="hint mt-1">Test results · Updated {data.updated_at}</p>
         </div>
+        <Select aria-label="Benchmark report" value={view} onChange={(e) => setView(e.target.value)}>
+          <option value="models">Model ranking</option>
+          <option value="speed">Speed and accuracy</option>
+          <option value="weekly">Weekly progress</option>
+          <option value="picks">Pick history</option>
+          <option value="season">Season results</option>
+          <option value="table">All model results</option>
+        </Select>
       </div>
-
-      {/* Headline KPIs */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card className="p-5">
-          <Stat
-            label="Head-to-head win rate"
-            sub={apollo ? `24–1 on ${apollo.edge_bets} edge spots (50 games)` : 'unseen Q4 games'}
-          >
-            <span className="inline-flex items-center gap-1.5 text-mint">
-              <ShieldCheck size={18} />
-              {apollo?.edge_win_rate != null ? `${(apollo.edge_win_rate * 100).toFixed(1)}%` : '—'}
-            </span>
-          </Stat>
-        </Card>
-        <Card className="p-5">
-          <Stat
-            label="Score error (MAE)"
-            sub={latestRun?.q4_rmse != null ? `${latestRun.q4_rmse.toFixed(2)} Q4 RMSE on 818 games` : 'unseen Q4 games'}
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <TrendingUp size={18} className="text-mint" />
-              {apollo?.total_mae != null ? `${apollo.total_mae.toFixed(2)} pts` : '—'}
-            </span>
-          </Stat>
-        </Card>
-        <Card className="p-5">
-          <Stat
-            label="Betting P&L vs #2"
-            sub={runnerUpPnl ? `Next best: ${runnerUpPnl.name} (${fmtCents(runnerUpPnl.edge_pnl_cents)})` : '50 unseen games'}
-          >
-            <span className="text-mint">{apollo ? fmtCents(apollo.edge_pnl_cents) : '—'}</span>
-          </Stat>
-        </Card>
-        <Card className="p-5">
-          <Stat label="Live speed & cost" sub="$0 API cost · runs locally on CPU">
-            <span className="inline-flex items-center gap-1.5">
-              <Zap size={18} className="text-mint" />
-              {apollo ? fmtMs(apollo.avg_ms) : '—'}
-            </span>
-          </Stat>
-        </Card>
-      </div>
-
-      {/* Cursor-style Frontier Leaderboard + Speed/Accuracy Frontier */}
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-        <FrontierLeaderboard models={data.frontier_models} currentVersion={data.current_version} />
-        <FrontierScatter models={data.frontier_models} />
-      </div>
-
-      {/* Weekly Progress Tracker */}
-      <WeeklyProgressChart runs={data.weekly_runs} />
-
-      {/* Live Show favs permanent audit log */}
-      <ShowFavsAuditLog log={favsLog} />
-
-      {/* Full season 818-game breakdown */}
-      <HoldoutBreakdown data={data} />
-
-      {/* Detailed side-by-side table */}
-      <ComparisonTable models={data.frontier_models} />
-
-      {/* Footer note on weekly update cadence */}
-      <div className="flex items-center gap-2 px-1 text-xs text-dim">
-        <Gauge size={13} className="shrink-0" />
-        <span>
-          Run <code className="rounded bg-white/[0.06] px-1.5 py-0.5 text-slate-300">python -m courtside.ml.record_benchmark --week &quot;W2&quot;</code> after weekly retraining to append a new checkpoint here.
-        </span>
-      </div>
+      <Card className="inset grid grid-cols-2 gap-x-3 gap-y-5 py-5 lg:grid-cols-4">
+        <Stat label="Test win rate" sub={apollo ? `${apollo.edge_bets} simulated trades` : undefined}>
+          {apollo?.edge_win_rate != null ? `${(apollo.edge_win_rate * 100).toFixed(1)}%` : '—'}
+        </Stat>
+        <Stat label="Score error" sub={latestRun?.q4_rmse != null ? `Q4 RMSE ${latestRun.q4_rmse.toFixed(2)}` : 'Mean absolute error'}>
+          {apollo?.total_mae != null ? `${apollo.total_mae.toFixed(2)} pts` : '—'}
+        </Stat>
+        <Stat label="Test P&L" sub="Simulated trades">
+          <span className={apollo && apollo.edge_pnl_cents > 0 ? 'text-mint' : undefined}>{apollo ? fmtCents(apollo.edge_pnl_cents) : '—'}</span>
+        </Stat>
+        <Stat label="Avg. run time" sub="Per prediction">
+          {apollo ? fmtMs(apollo.avg_ms) : '—'}
+        </Stat>
+      </Card>
+      {view === 'models' && <FrontierLeaderboard models={data.frontier_models} currentVersion={data.current_version} />}
+      {view === 'speed' && <FrontierScatter models={data.frontier_models} />}
+      {view === 'weekly' && <WeeklyProgressChart runs={data.weekly_runs} />}
+      {view === 'picks' && (favsLog === undefined ? <Skeleton className="h-36" /> : favsLog ?
+        <ShowFavsAuditLog log={favsLog} /> : <Empty className="surface" title="Pick history is unavailable" />)}
+      {view === 'season' && <HoldoutBreakdown data={data} />}
+      {view === 'table' && <ComparisonTable models={data.frontier_models} />}
     </div>
   )
 }

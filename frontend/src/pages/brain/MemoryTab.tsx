@@ -1,8 +1,8 @@
 import clsx from 'clsx'
-import { Library, Pin, PinOff, Search, Trash2 } from 'lucide-react'
+import { ChevronDown, Library, Pin, PinOff, Search, Trash2 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiError } from '../../api'
-import { Button, Card, Empty, Skeleton, SimTag } from '../../components/ui'
+import { Button, Card, Disclosure, Empty, Select, Skeleton, SimTag } from '../../components/ui'
 import { pct, relTime } from '../../format'
 import { useStore } from '../../store'
 import type { Memory, MemoryKind } from '../../types'
@@ -52,11 +52,11 @@ function Teach({ onAdded }: { onAdded: (m: Memory) => void }) {
       const claude = useStore.getState().app?.health.anthropic
       toast(
         claude
-          ? { level: 'success', title: 'Got it', body: 'Saved. Claude is working out what to change; watch the Activity tab.' }
+          ? { level: 'success', title: 'Guidance saved', body: 'Check Activity for changes to the agent’s rules.' }
           : {
               level: 'warn',
-              title: 'Saved, but not acted on yet',
-              body: 'It is pinned in memory. Turning plain words into rule changes needs Claude: add ANTHROPIC_API_KEY, or set the sliders on the Rules tab yourself.',
+              title: 'Guidance saved',
+              body: 'Connect Claude to apply guidance automatically, or edit the NBA agent rules in Settings.',
             },
       )
     } catch (e) {
@@ -67,11 +67,9 @@ function Teach({ onAdded }: { onAdded: (m: Memory) => void }) {
   }
 
   return (
-    <Card className="p-4 sm:p-6">
-      <h3 className="h-section">Teach the agent</h3>
-      <p className="hint mt-1 max-w-2xl">
-        Say it the way you would tell another trader. It is kept at the top of the agent’s memory and checked before every
-        trade.
+    <Disclosure className="surface inset" title="Add guidance">
+      <p className="hint max-w-2xl">
+        The agent pins your guidance in memory. When Claude is connected, it can use this to change trading rules.
       </p>
       <textarea
         ref={ref}
@@ -81,116 +79,119 @@ function Teach({ onAdded }: { onAdded: (m: Memory) => void }) {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void submit()
         }}
         rows={3}
-        placeholder="For example: when the lead is under 4 with less than 3 minutes left, sell even at a small loss."
+        placeholder="Describe a rule you want the agent to follow…"
         aria-label="Guidance for the agent"
-        className="field mt-4 resize-none !rounded-2xl !px-4 !py-3.5 !text-[15px] leading-relaxed"
+        className="field mt-3 resize-y leading-relaxed"
       />
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
         <span className="hidden text-xs text-dim sm:inline">⌘ or Ctrl + Enter also saves</span>
-        <Button variant="primary" size="md" onClick={submit} loading={busy} disabled={!text.trim()} className="w-full sm:w-auto">
-          Teach
+        <Button
+          variant="primary"
+          size="md"
+          onClick={submit}
+          loading={busy}
+          disabled={!text.trim()}
+          className="w-full sm:w-auto"
+        >
+          Save guidance
         </Button>
       </div>
-      <div className="mb-1.5 mt-4 text-xs text-dim sm:hidden">Or start from an example</div>
-      <div className="no-scrollbar -mx-4 flex gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:mt-4 sm:flex-wrap sm:overflow-visible sm:px-0">
-        {EXAMPLES.map((ex) => (
-          <button
-            key={ex}
-            type="button"
-            title={ex}
-            onClick={() => {
-              setText(ex)
-              ref.current?.focus()
-            }}
-            className="shrink-0 whitespace-nowrap rounded-full bg-ink-800 px-3 py-2 text-[13px] text-mute transition-colors hover:bg-ink-700 hover:text-white sm:py-1.5"
-          >
-            {ex.length > 60 ? `${ex.slice(0, 58)}…` : ex}
-          </button>
-        ))}
-      </div>
-    </Card>
+      <Disclosure title="Example instructions" className="mt-4 border-t border-hair">
+        <div className="mb-5 grid gap-2 sm:grid-cols-2">
+          {EXAMPLES.map((ex) => (
+            <button
+              key={ex}
+              type="button"
+              title={ex}
+              onClick={() => {
+                setText(ex)
+                ref.current?.focus()
+              }}
+              className="rounded-lg bg-ink-800 px-3 py-2 text-left text-[13px] text-mute transition-colors hover:bg-ink-700 hover:text-white"
+            >
+              {ex}
+            </button>
+          ))}
+        </div>
+      </Disclosure>
+    </Disclosure>
   )
 }
 
 function MemoryRow({ m, onPin, onDelete }: { m: Memory; onPin: (m: Memory) => void; onDelete: (m: Memory) => void }) {
   const [open, setOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
-  useEffect(() => {
-    if (!confirm) return
-    const t = window.setTimeout(() => setConfirm(false), 2600)
-    return () => window.clearTimeout(t)
-  }, [confirm])
   const s = standing(m)
 
   return (
-    <li className="group flex items-start gap-3 border-b border-hair py-3.5 last:border-b-0">
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setOpen((o) => !o)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            setOpen((o) => !o)
-          }
+    <li className="border-b border-hair py-3.5 last:border-b-0">
+      <button
+        type="button"
+        onClick={() => {
+          setOpen(!open)
+          setConfirm(false)
         }}
         aria-expanded={open}
-        className="min-w-0 flex-1 cursor-pointer rounded-lg text-left"
+        className="flex w-full items-start gap-3 rounded-lg text-left"
       >
-        <p className={clsx('text-sm leading-relaxed text-slate-100', !open && 'line-clamp-3')}>{m.text}</p>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-dim">
-          {m.pinned && (
-            <span className="flex items-center gap-1 text-slate-300">
-              <Pin size={11} /> Pinned
-            </span>
-          )}
-          <span>{m.source === 'user' ? 'From you' : 'From the agent'}</span>
-          <span>·</span>
-          <span className={s.className} title={s.title}>
-            {s.word}
+        <span className="min-w-0 flex-1">
+          <span className={clsx('block break-words text-sm leading-relaxed text-slate-100', !open && 'line-clamp-2')}>
+            {m.text}
           </span>
-          <span>·</span>
-          <span title={m.last_used_at ? `Last used ${relTime(m.last_used_at)}` : 'Not used yet'}>
-            used {m.uses} {m.uses === 1 ? 'time' : 'times'}
-          </span>
-          <span>·</span>
-          <span>{relTime(m.created_at)}</span>
-          {m.simulated && <SimTag />}
-        </div>
-        {open && m.tags.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1">
-            {m.tags.map((t) => (
-              <span key={t} className="rounded-full bg-white/[0.05] px-2 py-[1px] text-[11px] text-mute">
-                {t}
+          <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-dim">
+            {m.pinned && (
+              <span className="flex items-center gap-1 text-slate-300">
+                <Pin size={11} /> Pinned
               </span>
-            ))}
+            )}
+            <span>{m.source === 'user' ? 'From you' : 'From the agent'}</span>
+            <span>·</span>
+            <span className={s.className} title={s.title}>
+              {s.word}
+            </span>
+            <span>·</span>
+            <span title={m.last_used_at ? `Last used ${relTime(m.last_used_at)}` : 'Not used yet'}>
+              used {m.uses} {m.uses === 1 ? 'time' : 'times'}
+            </span>
+            <span>·</span>
+            <span>{relTime(m.created_at)}</span>
+            {m.simulated && <SimTag />}
+          </span>
+        </span>
+        <ChevronDown size={16} className={clsx('mt-1 shrink-0 text-mute transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {m.tags.map((t) => (
+            <span key={t} className="break-all text-xs text-dim">
+              {t}
+            </span>
+          ))}
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {confirm ? (
+              <>
+                <span className="text-[13px] text-mute">Forget this memory?</span>
+                <Button variant="ghost" size="xs" onClick={() => setConfirm(false)}>
+                  Cancel
+                </Button>
+                <Button variant="coral" size="xs" onClick={() => onDelete(m)}>
+                  Forget
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button size="xs" onClick={() => onPin(m)}>
+                  {m.pinned ? <PinOff size={14} /> : <Pin size={14} />}
+                  {m.pinned ? 'Unpin' : 'Pin'}
+                </Button>
+                <Button variant="ghost" size="xs" onClick={() => setConfirm(true)}>
+                  <Trash2 size={14} /> Forget
+                </Button>
+              </>
+            )}
           </div>
-        )}
-      </div>
-      <span className="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-        <button
-          type="button"
-          onClick={() => onPin(m)}
-          title={m.pinned ? 'Unpin' : 'Pin: always keep this in mind'}
-          aria-label={m.pinned ? 'Unpin' : 'Pin'}
-          className="rounded-lg p-1.5 text-dim hover:bg-white/[0.07] hover:text-white"
-        >
-          {m.pinned ? <PinOff size={15} /> : <Pin size={15} />}
-        </button>
-        <button
-          type="button"
-          onClick={() => (confirm ? onDelete(m) : setConfirm(true))}
-          title="Forget this"
-          aria-label="Forget this"
-          className={clsx(
-            'flex items-center gap-1 rounded-lg p-1.5 text-xs font-medium',
-            confirm ? 'bg-coral/[0.14] px-2 text-coral' : 'text-dim hover:bg-white/[0.07] hover:text-coral',
-          )}
-        >
-          <Trash2 size={15} />
-          {confirm && 'Forget?'}
-        </button>
-      </span>
+        </div>
+      )}
     </li>
   )
 }
@@ -279,46 +280,52 @@ export default function MemoryTab() {
     }
   }
 
-  const pills: { value: Filter; label: string; count: number }[] = [
-    { value: 'all', label: 'All', count: visible.length },
+  const filters: { value: Filter; label: string; count: number }[] = [
+    { value: 'all', label: 'All memories', count: visible.length },
     ...KINDS.map((k) => ({ value: k as Filter, label: kindMeta[k].title, count: byKind[k].length })),
   ]
 
   return (
-    <div className="space-y-6">
-      <Teach onAdded={(m) => setItems((cur) => [m, ...(cur ?? []).filter((x) => x.id !== m.id)])} />
+    <div className="space-y-5">
+      <h2 className="h-section">Memory</h2>
+      <Teach
+        onAdded={(m) => {
+          setFilter('all')
+          setQ('')
+          setItems((cur) => [m, ...(cur ?? []).filter((x) => x.id !== m.id)])
+        }}
+      />
 
       <div className="flex flex-wrap items-center gap-2">
-        {pills.map((f) => (
-          <button
-            key={f.value}
-            type="button"
-            onClick={() => setFilter(f.value)}
-            className={clsx(
-              'rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors',
-              filter === f.value ? 'bg-white text-ink-950' : 'bg-ink-800 text-mute hover:text-white',
-            )}
-          >
-            {f.label}
-            <span className={clsx('num ml-1.5', filter === f.value ? 'text-ink-600' : 'text-dim')}>{f.count}</span>
-          </button>
-        ))}
-        {hasSim && (
-          <button
-            type="button"
-            onClick={() => setHideSim((v) => !v)}
-            className={clsx(
-              'rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors',
-              hideSim ? 'bg-gold/[0.14] text-gold' : 'bg-ink-800 text-mute hover:text-white',
-            )}
-          >
-            {hideSim ? 'Practice hidden' : 'Hide practice'}
-          </button>
-        )}
-        <div className="relative ml-auto w-full sm:w-64">
-          <Search size={14} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-dim" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search memory" aria-label="Search memory" className="field !rounded-full !py-2 !pl-9" />
+        <div className="relative w-full sm:w-64">
+          <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-dim" />
+          <input
+            type="search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search memory"
+            aria-label="Search memory"
+            className="field !py-2 !pl-9"
+          />
         </div>
+        <Select aria-label="Memory type" value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
+          {filters.map((f) => (
+            <option key={f.value} value={f.value}>
+              {f.label} ({f.count})
+            </option>
+          ))}
+        </Select>
+        {(hasSim || hideSim) && (
+          <label className="ml-auto flex min-h-9 cursor-pointer items-center gap-2 text-[13px] text-mute">
+            <input
+              type="checkbox"
+              className="size-4 accent-accent"
+              checked={hideSim}
+              onChange={(e) => setHideSim(e.target.checked)}
+            />
+            Hide practice
+          </label>
+        )}
       </div>
 
       {items === null ? (
@@ -337,7 +344,7 @@ export default function MemoryTab() {
                 ? 'Try a different word, or clear the search.'
                 : filter === 'lesson'
                   ? 'After trades finish, the agent looks back at what happened and writes down what it would do differently.'
-                  : 'Teach it something above, or let it trade. Your guidance, its lessons and a record of each trade collect here.'
+                  : 'Saved guidance, lessons and trade records will appear here.'
             }
           />
         </Card>
@@ -347,7 +354,7 @@ export default function MemoryTab() {
           const all = expanded[k] || list.length <= PREVIEW
           const rows = all ? list : list.slice(0, PREVIEW)
           return (
-            <section key={k}>
+            <section key={k} className="surface inset pb-1 pt-5">
               <h3 className="h-section">{kindMeta[k].title}</h3>
               <p className="hint mt-0.5">{kindMeta[k].blurb}</p>
               <ul className="mt-2">
@@ -356,11 +363,7 @@ export default function MemoryTab() {
                 ))}
               </ul>
               {!all && (
-                <button
-                  type="button"
-                  onClick={() => setExpanded((e) => ({ ...e, [k]: true }))}
-                  className="mt-2 text-[13px] font-medium text-mute hover:text-white"
-                >
+                <button type="button" onClick={() => setExpanded((e) => ({ ...e, [k]: true }))} className="text-link mb-3">
                   Show all {list.length}
                 </button>
               )}

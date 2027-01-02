@@ -1,14 +1,18 @@
-import { AnimatePresence, animate, motion } from 'framer-motion'
+import { animate, motion } from 'framer-motion'
 import clsx from 'clsx'
-import { X } from 'lucide-react'
+import { ChevronDown, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
 import {
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ButtonHTMLAttributes,
   type CSSProperties,
   type HTMLAttributes,
   type ReactNode,
+  type SelectHTMLAttributes,
 } from 'react'
 import { riskTone } from '../format'
 import type { RiskLevel } from '../types'
@@ -118,21 +122,22 @@ type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 }
 
 const variantClass: Record<NonNullable<ButtonProps['variant']>, string> = {
-  primary: 'bg-white text-ink-950 hover:bg-slate-200',
+  primary: 'bg-accent text-ink-950 hover:brightness-110',
   ghost: 'text-mute hover:text-white hover:bg-white/[0.06]',
   outline: 'border border-hair2 text-slate-100 hover:bg-white/[0.06]',
   mint: 'bg-mint text-ink-950 hover:brightness-110',
-  coral: 'bg-coral text-white hover:brightness-110',
+  coral: 'bg-coral text-ink-950 hover:brightness-110',
   peri: 'bg-peri text-ink-950 hover:brightness-110',
 }
 
 const sizeClass = {
-  xs: 'h-7 px-2.5 text-xs rounded-full gap-1',
-  sm: 'h-9 px-4 text-[13px] rounded-full gap-1.5',
-  md: 'h-12 px-6 text-[15px] rounded-full gap-2',
+  xs: 'min-h-10 sm:min-h-8 px-2.5 py-1 text-xs rounded-lg gap-1',
+  sm: 'min-h-11 sm:min-h-9 px-3.5 py-2 text-[13px] rounded-lg gap-1.5',
+  md: 'min-h-11 px-4 py-2.5 text-sm rounded-xl gap-2',
 }
 
 export function Button({
+  type = 'button',
   variant = 'outline',
   size = 'sm',
   loading,
@@ -149,6 +154,8 @@ export function Button({
         sizeClass[size],
         className,
       )}
+      type={type}
+      aria-busy={loading || undefined}
       disabled={disabled || loading}
       {...rest}
     >
@@ -172,7 +179,7 @@ export function Spinner({ size = 14, className }: { size?: number; className?: s
 export function Toggle({
   checked,
   onChange,
-  tone = '#8b9cff',
+  tone = '#ff9559',
   disabled,
   label,
 }: {
@@ -190,13 +197,13 @@ export function Toggle({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className="relative h-[22px] w-[40px] shrink-0 rounded-full transition-colors duration-200 disabled:opacity-40"
+      className="relative h-6 w-[42px] shrink-0 rounded-full before:absolute before:-inset-y-2 before:inset-x-0 transition-colors duration-200 disabled:opacity-40"
       style={{ background: checked ? tone : 'rgba(255,255,255,0.1)' }}
     >
       <motion.span
         layout
         transition={{ type: 'spring', stiffness: 600, damping: 34 }}
-        className="absolute top-[3px] h-4 w-4 rounded-full bg-white shadow"
+        className="absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white shadow"
         style={{ left: checked ? 21 : 3 }}
       />
     </button>
@@ -240,6 +247,40 @@ export function Slider({
   )
 }
 
+/** A compact native picker for longer sets of options. */
+export function Select({ children, className, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <span className={clsx('relative inline-flex min-w-0 max-w-full', className)}>
+      <select className="field min-h-11 cursor-pointer appearance-none sm:min-h-0 truncate !py-2 !pr-9 !text-[13px] font-medium" {...props}>
+        {children}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-mute" size={15} />
+    </span>
+  )
+}
+
+/** Keep optional detail out of the way without unmounting drafts and in-flight work. */
+export function Disclosure({ title, summary, children, className, defaultOpen = false }: {
+  title: ReactNode
+  summary?: ReactNode
+  children: ReactNode
+  className?: string
+  defaultOpen?: boolean
+}) {
+  return (
+    <details className={clsx('group/disclosure', className)} open={defaultOpen}>
+      <summary className="flex min-h-12 cursor-pointer list-none items-center gap-3 py-3.5 text-left [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 text-sm font-medium text-white">{title}</span>
+          {summary && <span className="mt-1 block text-[13px] leading-snug text-mute group-open/disclosure:hidden">{summary}</span>}
+        </span>
+        <ChevronDown size={16} className="shrink-0 text-mute transition-transform group-open/disclosure:rotate-180" />
+      </summary>
+      {children}
+    </details>
+  )
+}
+
 export function Segmented<T extends string>({
   options,
   value,
@@ -254,24 +295,25 @@ export function Segmented<T extends string>({
   size?: 'sm' | 'md'
 }) {
   return (
-    <div className="inline-flex rounded-full bg-ink-800 p-1">
+    <div className="inline-flex max-w-full rounded-xl border border-hair bg-ink-950/60 p-1">
       {options.map((o) => {
         const active = o.value === value
         return (
           <button
             key={o.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(o.value)}
             className={clsx(
-              'relative whitespace-nowrap rounded-full font-medium transition-colors',
-              size === 'sm' ? 'px-3.5 py-1.5 text-[13px]' : 'px-4 py-2 text-sm',
+              'relative whitespace-nowrap rounded-lg font-medium transition-colors',
+              size === 'sm' ? 'min-h-9 px-2 py-1.5 text-[13px] sm:min-h-0 sm:px-3' : 'px-3.5 py-2 text-sm',
               active ? 'text-white' : 'text-mute hover:text-white',
             )}
           >
             {active && (
               <motion.span
                 layoutId={`seg-${id}`}
-                className="absolute inset-0 rounded-full bg-white/[0.14]"
+                className="absolute inset-0 rounded-lg bg-ink-700 shadow-sm"
                 style={o.tone ? { background: `${o.tone}26`, boxShadow: `inset 0 0 0 1px ${o.tone}55` } : undefined}
                 transition={{ type: 'spring', stiffness: 500, damping: 36 }}
               />
@@ -305,9 +347,10 @@ export function Tabs<T extends string>({
           <button
             key={t.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(t.value)}
             className={clsx(
-              'relative flex shrink-0 items-center gap-1.5 px-3 py-3 text-sm font-medium transition-colors sm:px-3.5',
+              'relative flex shrink-0 items-center gap-1.5 px-2.5 py-3 text-[13px] font-medium transition-colors sm:px-3.5 sm:text-sm',
               active ? 'text-white' : 'text-mute hover:text-white',
             )}
           >
@@ -318,7 +361,7 @@ export function Tabs<T extends string>({
             {active && (
               <motion.span
                 layoutId={`tab-${id}`}
-                className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-white"
+                className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-accent"
                 transition={{ type: 'spring', stiffness: 500, damping: 38 }}
               />
             )}
@@ -465,55 +508,50 @@ export function Dialog({
   width?: number
   accent?: string
 }) {
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+  const heading = useId()
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    if (!open || !dialog) return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    dialog.showModal()
+    return () => {
+      dialog.close()
+      document.body.style.overflow = prev
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  }, [open])
 
-  return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.15 }}
-        >
-          <div className="absolute inset-0 bg-black/70" onClick={onClose} />
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            className="safe-bottom relative max-h-[92vh] w-full overflow-y-auto rounded-t-3xl border border-hair bg-ink-900 shadow-lift sm:max-h-[88vh] sm:rounded-3xl"
-            style={{ maxWidth: width }}
-            initial={{ opacity: 0, y: 40 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 30 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-          >
-            {accent && <div className="absolute inset-x-0 top-0 h-[2px]" style={{ background: accent }} />}
-            <div className="flex items-start justify-between gap-4 px-5 pb-3 pt-5">
-              <div className="min-w-0">
-                <div className="text-lg font-semibold text-white">{title}</div>
-                {subtitle && <div className="mt-0.5 text-xs text-mute">{subtitle}</div>}
-              </div>
-              <button
-                onClick={onClose}
-                aria-label="Close"
-                className="rounded-lg p-1.5 text-dim transition-colors hover:bg-white/[0.06] hover:text-slate-200"
-              >
-                <X size={16} />
-              </button>
-            </div>
-            <div className="px-5 pb-5">{children}</div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+  if (!open) return null
+  return createPortal(
+    <dialog
+      aria-labelledby={heading}
+      ref={ref}
+      className="fixed inset-x-0 bottom-0 top-auto m-auto max-h-[92dvh] w-full max-w-none overflow-y-auto overscroll-contain rounded-t-3xl border border-hair2 bg-ink-900 text-slate-200 shadow-lift backdrop:bg-black/70 sm:top-0 sm:max-h-[88dvh] sm:rounded-2xl"
+      style={{ maxWidth: width }}
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.14 }} className="safe-bottom">
+        {accent && <div className="absolute inset-x-0 top-0 h-[2px]" style={{ background: accent }} />}
+        <div className="flex items-start justify-between gap-4 px-5 pb-3 pt-5 sm:px-6 sm:pt-6">
+          <div className="min-w-0">
+            <h2 id={heading} className="text-lg font-semibold tracking-tight text-white">{title}</h2>
+            {subtitle && <div className="hint mt-1">{subtitle}</div>}
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="icon-button -mr-2 -mt-1.5">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="px-5 pb-5 sm:px-6 sm:pb-6">{children}</div>
+      </motion.div>
+    </dialog>,
+    document.body,
   )
 }
 

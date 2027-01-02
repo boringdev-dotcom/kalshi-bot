@@ -10,7 +10,7 @@ import { Empty } from './ui'
 const GREEN = '#19c37d'
 const RED = '#f2594b'
 const AMBER = '#e6a93c'
-const GREY = '#6f7179'
+const GREY = '#939aa8'
 const NEUTRAL = '#a1a3ab'
 
 /** "+12.50", "−14.65", "$-3" → a number, or null when there is no result on the decision. */
@@ -46,13 +46,13 @@ function prettyKey(k: string) {
   return s.charAt(0).toUpperCase() + s.slice(1)
 }
 
-function prettyValue(v: number | string) {
+function prettyValue(v: unknown) {
   if (typeof v === 'number') {
     if (Number.isInteger(v)) return v.toString()
     return Math.abs(v) < 1 ? v.toFixed(3).replace(/0+$/, '').replace(/\.$/, '') : v.toFixed(1)
   }
   // The backend writes prices as "94c".
-  return v.replace(/(\d)c\b/g, '$1¢')
+  return String(v ?? '—').replace(/(\d)c\b/g, '$1¢')
 }
 
 function Row({ d, compact }: { d: Decision; compact?: boolean }) {
@@ -77,11 +77,11 @@ function Row({ d, compact }: { d: Decision; compact?: boolean }) {
           title={kindWord[d.kind] ?? 'Note'}
         />
         <span className="min-w-0 flex-1">
-          <span className={clsx('block leading-snug', compact ? 'text-[13px]' : 'text-sm', quiet ? 'text-slate-300' : 'font-medium text-white')}>
+          <span className={clsx('block break-words leading-snug', compact ? 'text-[13px]' : 'text-sm', quiet ? 'text-slate-300' : 'font-medium text-white')}>
             {d.headline}
           </span>
           <span className="mt-0.5 block text-xs text-dim">
-            {d.game_label ? `${d.game_label} · ` : ''}
+            {d.game_label && !d.headline.includes(d.game_label) ? `${d.game_label} · ` : ''}
             <span title={d.ts}>{relTime(d.ts)}</span>
           </span>
         </span>
@@ -170,25 +170,12 @@ export function ActivityFeed({
   return (
     <div>
       {!compact && (
-        <div className="mb-2 flex items-center gap-2">
-          {(
-            [
-              { value: 'all', label: 'All' },
-              { value: 'trades', label: 'Trades only' },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.value}
-              type="button"
-              onClick={() => setOnly(f.value)}
-              className={clsx(
-                'rounded-full px-3.5 py-1.5 text-[13px] font-medium transition-colors',
-                only === f.value ? 'bg-white text-ink-950' : 'bg-ink-800 text-mute hover:text-white',
-              )}
-            >
-              {f.label}
-            </button>
-          ))}
+        <div className="mb-1 flex items-center justify-between gap-2 border-b border-hair pb-3">
+          <h2 className="h-section">Recent decisions</h2>
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-mute">
+            <input type="checkbox" checked={only === 'trades'} onChange={(e) => setOnly(e.target.checked ? 'trades' : 'all')} className="size-4 accent-accent" />
+            Trades only
+          </label>
         </div>
       )}
       {list.length === 0 ? (
@@ -198,7 +185,7 @@ export function ActivityFeed({
           body={
             only === 'trades'
               ? 'When the agent buys or sells, it shows up here with the reason.'
-              : 'Every time the agent buys, sells or passes on a game, it says so here and explains why.'
+              : 'The agent’s decisions and reasons appear here.'
           }
         />
       ) : (
