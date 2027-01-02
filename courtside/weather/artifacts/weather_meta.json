@@ -1,0 +1,455 @@
+{
+  "version": "weather_v1",
+  "sd_scale": 2.2767,
+  "dates": {
+    "total": 365,
+    "train": [
+      "2026-01-01",
+      "2026-08-07",
+      219
+    ],
+    "val": [
+      "2026-08-08",
+      "2026-10-19",
+      73
+    ],
+    "test": [
+      "2026-10-20",
+      "2026-12-31",
+      73
+    ]
+  },
+  "samples": {
+    "train": 44527,
+    "val": 15395,
+    "test": 12828
+  },
+  "temp_test_rmse": {
+    "d_minus_1_18h": {
+      "n": 730,
+      "raw_ens_rmse_f": 2.553,
+      "weather_core_rmse_f": 1.793,
+      "mean_sigma_f": 1.583
+    },
+    "d0_08h": {
+      "n": 730,
+      "raw_ens_rmse_f": 1.427,
+      "weather_core_rmse_f": 1.007,
+      "mean_sigma_f": 1.061
+    },
+    "d0_11h": {
+      "n": 730,
+      "raw_ens_rmse_f": 1.427,
+      "weather_core_rmse_f": 0.985,
+      "mean_sigma_f": 1.06
+    },
+    "d0_14h": {
+      "n": 730,
+      "raw_ens_rmse_f": 1.427,
+      "weather_core_rmse_f": 0.968,
+      "mean_sigma_f": 1.055
+    }
+  },
+  "test_calibration": {
+    "kalshi_mid_brier": 0.1785,
+    "weather_core_brier": 0.18562,
+    "blend_50_50_brier": 0.17184,
+    "weather_market_brier": 0.16372,
+    "market_minus_mid_ci95": [
+      -0.0201,
+      -0.0095
+    ],
+    "kalshi_mid_logloss": 0.53316,
+    "weather_core_logloss": 0.55314,
+    "weather_market_logloss": 0.49217
+  },
+  "test_by_checkpoint": {
+    "d_minus_1_18h": {
+      "n": 4090,
+      "mid_brier": 0.18222,
+      "core_brier": 0.20933,
+      "market_brier": 0.1846,
+      "market_minus_mid_ci95": [
+        -0.0003,
+        0.005
+      ],
+      "mid_ll": 0.54032,
+      "market_ll": 0.54587,
+      "taker_market_ev10": {
+        "entries": 696,
+        "days": 73,
+        "win_rate": 0.5546,
+        "pnl_usd": 3.81,
+        "roi_pct": 1.0,
+        "ci95_usd": [
+          -20.1,
+          27.71
+        ]
+      },
+      "maker_imp1_edge10_swept": {
+        "posted": 729,
+        "filled": 432,
+        "fill_rate": 0.5926,
+        "days": 73,
+        "win_rate": 0.5093,
+        "pnl_usd": 5.32,
+        "roi_pct": 2.48,
+        "ci95_usd": [
+          -13.59,
+          25.24
+        ]
+      }
+    },
+    "d0_08h": {
+      "n": 3717,
+      "mid_brier": 0.18198,
+      "core_brier": 0.15988,
+      "market_brier": 0.1502,
+      "market_minus_mid_ci95": [
+        -0.0401,
+        -0.0233
+      ],
+      "mid_ll": 0.54189,
+      "market_ll": 0.45544,
+      "taker_market_ev10": {
+        "entries": 708,
+        "days": 73,
+        "win_rate": 0.7684,
+        "pnl_usd": 85.33,
+        "roi_pct": 18.6,
+        "ci95_usd": [
+          64.87,
+          104.19
+        ]
+      },
+      "maker_imp1_edge10_swept": {
+        "posted": 708,
+        "filled": 427,
+        "fill_rate": 0.6031,
+        "days": 73,
+        "win_rate": 0.7213,
+        "pnl_usd": 48.99,
+        "roi_pct": 18.92,
+        "ci95_usd": [
+          31.64,
+          66.64
+        ]
+      }
+    },
+    "d0_11h": {
+      "n": 3372,
+      "mid_brier": 0.18212,
+      "core_brier": 0.17028,
+      "market_brier": 0.15683,
+      "market_minus_mid_ci95": [
+        -0.033,
+        -0.0176
+      ],
+      "mid_ll": 0.54282,
+      "market_ll": 0.4745,
+      "taker_market_ev10": {
+        "entries": 690,
+        "days": 73,
+        "win_rate": 0.7261,
+        "pnl_usd": 71.7,
+        "roi_pct": 16.7,
+        "ci95_usd": [
+          53.39,
+          89.21
+        ]
+      },
+      "maker_imp1_edge10_swept": {
+        "posted": 695,
+        "filled": 372,
+        "fill_rate": 0.5353,
+        "days": 73,
+        "win_rate": 0.586,
+        "pnl_usd": 8.77,
+        "roi_pct": 4.19,
+        "ci95_usd": [
+          -8.16,
+          25.87
+        ]
+      }
+    },
+    "d0_14h": {
+      "n": 1649,
+      "mid_brier": 0.15401,
+      "core_brier": 0.21616,
+      "market_brier": 0.15649,
+      "market_minus_mid_ci95": [
+        -0.0094,
+        0.0144
+      ],
+      "mid_ll": 0.47595,
+      "market_ll": 0.47789,
+      "taker_market_ev10": {
+        "entries": 406,
+        "days": 73,
+        "win_rate": 0.5567,
+        "pnl_usd": 4.28,
+        "roi_pct": 1.93,
+        "ci95_usd": [
+          -13.53,
+          21.17
+        ]
+      },
+      "maker_imp1_edge10_swept": {
+        "posted": 449,
+        "filled": 213,
+        "fill_rate": 0.4744,
+        "days": 71,
+        "win_rate": 0.2864,
+        "pnl_usd": -25.4,
+        "roi_pct": -29.39,
+        "ci95_usd": [
+          -39.0,
+          -13.05
+        ]
+      }
+    }
+  },
+  "test_by_price_band": {
+    "10_34c": {
+      "n": 3542,
+      "mid_brier": 0.14633,
+      "core_brier": 0.16285,
+      "market_brier": 0.13735,
+      "mid_ll": 0.4628,
+      "market_ll": 0.43126
+    },
+    "35_64c": {
+      "n": 4463,
+      "mid_brier": 0.24383,
+      "core_brier": 0.23378,
+      "market_brier": 0.21848,
+      "mid_ll": 0.6807,
+      "market_ll": 0.62389
+    },
+    "65_95c": {
+      "n": 4823,
+      "mid_brier": 0.14166,
+      "core_brier": 0.15777,
+      "market_brier": 0.13241,
+      "mid_ll": 0.4483,
+      "market_ll": 0.41501
+    }
+  },
+  "test_taker_portfolios": {
+    "core_ev10": {
+      "entries": 729,
+      "days": 73,
+      "win_rate": 0.4184,
+      "pnl_usd": -13.6,
+      "roi_pct": -4.27,
+      "ci95_usd": [
+        -38.48,
+        10.15
+      ]
+    },
+    "core_ev20": {
+      "entries": 727,
+      "days": 73,
+      "win_rate": 0.4058,
+      "pnl_usd": -17.39,
+      "roi_pct": -5.57,
+      "ci95_usd": [
+        -42.89,
+        7.04
+      ]
+    },
+    "market_ev05": {
+      "entries": 730,
+      "days": 73,
+      "win_rate": 0.5658,
+      "pnl_usd": 8.47,
+      "roi_pct": 2.09,
+      "ci95_usd": [
+        -15.94,
+        35.07
+      ]
+    },
+    "market_ev10": {
+      "entries": 729,
+      "days": 73,
+      "win_rate": 0.5624,
+      "pnl_usd": 5.42,
+      "roi_pct": 1.34,
+      "ci95_usd": [
+        -18.44,
+        29.51
+      ]
+    },
+    "market_ev20": {
+      "entries": 727,
+      "days": 73,
+      "win_rate": 0.5378,
+      "pnl_usd": 0.37,
+      "roi_pct": 0.1,
+      "ci95_usd": [
+        -26.28,
+        26.02
+      ]
+    },
+    "market_ev10_slip1c": {
+      "entries": 729,
+      "days": 73,
+      "win_rate": 0.5624,
+      "pnl_usd": -1.82,
+      "roi_pct": -0.44,
+      "ci95_usd": [
+        -25.68,
+        22.25
+      ]
+    }
+  },
+  "test_maker_portfolios": {
+    "naive_mid_imp1_swept": {
+      "posted": 691,
+      "filled": 400,
+      "fill_rate": 0.5789,
+      "days": 73,
+      "win_rate": 0.32,
+      "pnl_usd": -26.53,
+      "roi_pct": -17.17,
+      "ci95_usd": [
+        -41.4,
+        -11.82
+      ]
+    },
+    "naive_mid_imp1_strict": {
+      "posted": 762,
+      "filled": 353,
+      "fill_rate": 0.4633,
+      "days": 73,
+      "win_rate": 0.2918,
+      "pnl_usd": -32.85,
+      "roi_pct": -24.18,
+      "ci95_usd": [
+        -46.55,
+        -19.1
+      ]
+    },
+    "weather_imp1_edge05_swept": {
+      "posted": 1176,
+      "filled": 676,
+      "fill_rate": 0.5748,
+      "days": 73,
+      "win_rate": 0.5666,
+      "pnl_usd": 18.52,
+      "roi_pct": 5.08,
+      "ci95_usd": [
+        -2.16,
+        39.73
+      ]
+    },
+    "weather_imp1_edge05_strict": {
+      "posted": 1315,
+      "filled": 638,
+      "fill_rate": 0.4852,
+      "days": 73,
+      "win_rate": 0.5455,
+      "pnl_usd": 2.84,
+      "roi_pct": 0.82,
+      "ci95_usd": [
+        -19.54,
+        24.77
+      ]
+    },
+    "weather_imp1_edge15_swept": {
+      "posted": 1164,
+      "filled": 678,
+      "fill_rate": 0.5825,
+      "days": 73,
+      "win_rate": 0.5634,
+      "pnl_usd": 19.15,
+      "roi_pct": 5.28,
+      "ci95_usd": [
+        -4.21,
+        42.92
+      ]
+    },
+    "weather_imp1_edge15_strict": {
+      "posted": 1299,
+      "filled": 642,
+      "fill_rate": 0.4942,
+      "days": 73,
+      "win_rate": 0.5436,
+      "pnl_usd": 4.93,
+      "roi_pct": 1.43,
+      "ci95_usd": [
+        -19.81,
+        29.74
+      ]
+    },
+    "weather_bid_edge10_swept": {
+      "posted": 1244,
+      "filled": 659,
+      "fill_rate": 0.5297,
+      "days": 73,
+      "win_rate": 0.566,
+      "pnl_usd": 23.4,
+      "roi_pct": 6.69,
+      "ci95_usd": [
+        0.84,
+        45.9
+      ]
+    },
+    "weather_bid_edge10_strict": {
+      "posted": 1393,
+      "filled": 625,
+      "fill_rate": 0.4487,
+      "days": 73,
+      "win_rate": 0.5456,
+      "pnl_usd": 9.53,
+      "roi_pct": 2.88,
+      "ci95_usd": [
+        -13.74,
+        33.05
+      ]
+    }
+  },
+  "top_market_features": [
+    {
+      "feature": "p_core_norm_minus_mid",
+      "gain_pct": 19.8
+    },
+    {
+      "feature": "p_core_norm",
+      "gain_pct": 16.93
+    },
+    {
+      "feature": "p_core_minus_mid",
+      "gain_pct": 15.98
+    },
+    {
+      "feature": "p_core_minus_ask",
+      "gain_pct": 10.55
+    },
+    {
+      "feature": "p_core",
+      "gain_pct": 8.55
+    },
+    {
+      "feature": "is_yes",
+      "gain_pct": 6.06
+    },
+    {
+      "feature": "has_obs",
+      "gain_pct": 5.14
+    },
+    {
+      "feature": "cp_hour",
+      "gain_pct": 3.75
+    },
+    {
+      "feature": "city_idx",
+      "gain_pct": 1.57
+    },
+    {
+      "feature": "log_cum_vol",
+      "gain_pct": 1.11
+    }
+  ],
+  "elapsed_s": 14.2
+}
