@@ -1,6 +1,7 @@
 import clsx from 'clsx'
 import { AlertTriangle, Bot, ChevronRight, Clock3, Dribbble, FlaskConical } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { api } from '../api'
 import { agentStatus } from '../components/Layout'
 import MarketHeader from '../components/MarketHeader'
 import Jersey from '../components/game/Jersey'
@@ -8,7 +9,37 @@ import { Empty, LiveDot, Skeleton, Ticker } from '../components/ui'
 import { gameClock, money, pnlColor, tradeLabel } from '../format'
 import { gameLine } from '../lib'
 import { useStore } from '../store'
-import type { Game, Position } from '../types'
+import type { AppState, Game, Position } from '../types'
+import { usePoll } from '../usePoll'
+
+function LivePositionCount({ games }: { games: number }) {
+  const { data, error } = usePoll(api.portfolio, 10_000, 'live')
+  if (error) return <span title="Open player props unavailable">—</span>
+  return <>{data ? games + data.props.positions.length : '—'}</>
+}
+
+function TodayPnl({ app }: { app: AppState }) {
+  const { account, settings } = app
+  const live = settings.trading_mode === 'live'
+  // Match Portfolio's combined Today view. The agent's loss check also marks open NBA positions.
+  const { data, error } = usePoll(
+    () => api.portfolioPnl('all', account.pnl_day_start, false),
+    10_000,
+    `${settings.trading_mode}:${settings.data_source}:${account.pnl_day_start}:${account.wins + account.losses}`,
+  )
+  const change = error ? null : data?.change
+  const detail = live ? 'Settled NBA games and player props' : 'Closed paper NBA games'
+  return (
+    <div title={error ? 'Today’s P&L is unavailable' : `${detail} since midnight Pacific time`}>
+      <div className="text-xs text-mute sm:text-[13px]">
+        Today’s P&amp;L<span className="hidden lg:inline"> (PT)</span>
+      </div>
+      <div className={clsx('num mt-1.5 text-[17px] font-semibold tracking-tight sm:text-[23px]', pnlColor(change))}>
+        {error ? <span className="text-sm text-mute">Unavailable</span> : money(change, { sign: true })}
+      </div>
+    </div>
+  )
+}
 
 function Overview() {
   const app = useStore((s) => s.app)
@@ -19,7 +50,7 @@ function Overview() {
   return (
     <div className="surface mb-7 grid overflow-hidden md:grid-cols-[2fr_1fr] sm:mb-8">
       <Link
-        to="/portfolio"
+        to="/portfolio?range=1D"
         className="grid grid-cols-[1.2fr_1fr_auto] items-center gap-3 px-4 py-4 transition-colors hover:bg-white/[0.025] sm:grid-cols-3 sm:gap-6 sm:px-6 sm:py-5"
       >
         <div>
@@ -31,24 +62,18 @@ function Overview() {
             className="mt-1.5 block text-[17px] font-semibold tracking-tight text-white sm:text-[23px]"
           />
         </div>
-        <div>
-          <div className="text-xs text-mute sm:text-[13px]">Today’s P&amp;L</div>
-          <div
-            className={clsx(
-              'num mt-1.5 text-[17px] font-semibold tracking-tight sm:text-[23px]',
-              pnlColor(account.pnl_today),
-            )}
-          >
-            {money(account.pnl_today, { sign: true })}
-          </div>
-        </div>
+        <TodayPnl app={app} />
         <div>
           <div className="text-xs text-mute sm:text-[13px]">
             <span className="hidden lg:inline">Open </span>
             <span className="lg:lowercase">Positions</span>
           </div>
           <div className="num mt-1.5 text-[17px] font-semibold tracking-tight text-white sm:text-[23px]">
-            {account.open_positions}
+            {app.settings.trading_mode === 'live' ? (
+              <LivePositionCount games={account.open_positions} />
+            ) : (
+              account.open_positions
+            )}
           </div>
         </div>
       </Link>

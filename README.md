@@ -55,9 +55,11 @@ The Odds API bills one credit per market per request. The feed asks for the full
 Courtside has four main sections. The trading mode stays visible in the header. Open **How Courtside works** with the question mark for a quick tour and desktop shortcuts.
 
 - **Markets** — Choose NBA games, Player props or Soccer. Open a game, pick a period and a market, then select a price. The order form shows estimated cost, potential profit and amount at risk. Live orders require a separate review and confirmation.
-- **Portfolio** — See settled P&L, wins and losses, open positions and history for **Games + props**. Filter to NBA games, Player props or Soccer. The live account chart covers the whole account. Paper results stay separate, with **View live results** for a read-only look at existing live trades.
+- **Portfolio** — See settled P&L, wins and losses, open positions and history for **Games + props**. Filter to NBA games, Player props or Soccer. The P&L chart follows the filter and starts at zero for the selected period. Expand the balance row for the whole account chart. Paper results stay separate, with **View live results** for a read-only look at existing live trades.
 - **Agent** — Start or pause the NBA agent, read its activity or open Chat. **More tools** contains Analytics, Memory, Learning and Benchmarks.
 - **Settings** — Choose paper or live trading, select the NBA data source and edit limits. Under **Automation**, configure the NBA agent and player props separately. Open **Connections** for service status.
+
+**Today’s P&L** on Markets and **Today (PT)** on the combined Portfolio chart use the same trades closed since midnight in Los Angeles. The cutoff follows daylight saving time. Open the Markets summary to see this view. Account value can move independently because it includes open positions and, in live mode, other markets.
 
 ## Quarter markets
 
@@ -106,7 +108,7 @@ Open **Markets → Soccer** (`/soccer`) for Europe's top five leagues (Premier L
 ## Safety
 
 - Paper mode is the default. Live needs Kalshi keys and live data, and switching to it pauses the agent so arming real money never also starts it trading.
-- Hard caps in Settings: stake per trade, open positions, total exposure, daily loss.
+- Hard caps in Settings cover stake per trade, open positions, total exposure and daily loss. The NBA agent’s daily loss calculation uses NBA game results since Pacific midnight plus open NBA gains and losses. Player prop results stay separate from this limit.
 - Positions you open by hand are never auto-exited.
 - The agent takes at most one position per game and does not re-enter a game it exited.
 

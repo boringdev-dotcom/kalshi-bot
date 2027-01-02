@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 
 from courtside.api.app import create_app
-from courtside.history import adjusted_history
+from courtside.history import adjusted_history, pacific_day_start
 from tests.test_core import bare_config, make_engine
 
 T0 = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
@@ -15,6 +15,24 @@ T0 = datetime(2026, 11, 20, 12, tzinfo=timezone.utc)
 
 def at(minutes: float) -> str:
     return (T0 + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def test_pacific_day_uses_midnight_even_when_the_offset_changes_during_the_day():
+    # Winter, summer, the 23-hour spring day and both instances of 1:30 AM in fall.
+    cases = {
+        "2027-01-02T00:00:00Z": "2027-01-01T08:00:00Z",
+        "2027-01-02T07:59:59Z": "2027-01-01T08:00:00Z",
+        "2027-01-02T08:00:00Z": "2027-01-02T08:00:00Z",
+        "2027-07-02T07:00:00Z": "2027-07-02T07:00:00Z",
+        "2027-03-14T10:01:00Z": "2027-03-14T08:00:00Z",
+        "2027-03-15T07:00:00Z": "2027-03-15T07:00:00Z",
+        "2027-11-07T08:30:00Z": "2027-11-07T07:00:00Z",
+        "2027-11-07T09:30:00Z": "2027-11-07T07:00:00Z",
+        "2027-11-08T07:59:59Z": "2027-11-07T07:00:00Z",
+        "2027-11-08T08:00:00Z": "2027-11-08T08:00:00Z",
+    }
+    for instant, expected in cases.items():
+        assert pacific_day_start(datetime.fromisoformat(instant)) == datetime.fromisoformat(expected)
 
 
 def test_a_deposit_is_not_a_gain():

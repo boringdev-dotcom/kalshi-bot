@@ -25,7 +25,7 @@ from ..events import Hub
 from ..feeds.live import LiveFeed
 from ..feeds.patterns import PATTERN_LABELS, pattern_keys, pattern_texts
 from ..feeds.sim import SimFeed
-from ..history import adjusted_history
+from ..history import adjusted_history, pacific_day_start
 from ..kalshi.client import DUST, LOCATION_STEPS, KalshiClient, KalshiError
 from ..kalshi.sync import SYNC_EVERY_S, outside_sales
 from ..ml.telemetry import TelemetryLogger, telemetry_path_for
@@ -423,13 +423,16 @@ class Engine:
     def account(self) -> dict[str, Any]:
         book = self.book
         clause = self._book_clause(book)
+        now = datetime.now(timezone.utc)
+        day_start = pacific_day_start(now).isoformat(timespec="seconds")
         closed = self.db.one(
             f"SELECT COALESCE(SUM(pnl),0) pnl, COALESCE(SUM(pnl>0),0) wins, COALESCE(SUM(pnl<=0),0) losses "
             f"FROM positions WHERE status='closed' AND training=0 AND {clause}"
         )
         today = self.db.one(
             f"SELECT COALESCE(SUM(pnl),0) pnl FROM positions WHERE status='closed' AND training=0 AND {clause} "
-            "AND date(closed_at, 'localtime') = date('now', 'localtime')"
+            "AND closed_at>=? AND closed_at<=?",
+            (day_start, now.isoformat()),
         )
         open_rows = [r for r in self.open_rows() if self._row_book(r) == book]
         exposure = sum(r["cost"] for r in open_rows)
@@ -446,6 +449,8 @@ class Engine:
             "cash": round(cash, 2),
             "equity": round(equity, 2),
             "exposure": round(exposure, 2),
+            "pnl_day_start": day_start,
+            # The NBA agent's daily loss limit still includes open game risk.
             "pnl_today": round(today["pnl"] + (value - exposure), 2),
             "pnl_total": round(closed["pnl"], 2),
             "wins": int(closed["wins"]),

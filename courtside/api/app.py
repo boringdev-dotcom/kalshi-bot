@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from ..agent.brain import Brain
 from .analytics import load_analytics_payload
 from .auth import COOKIE, Auth
-from .portfolio import HistoryScope, live_game_results, prop_portfolio, trade_history
+from .portfolio import HistoryScope, PortfolioScope, live_game_results, pnl_history, prop_portfolio, trade_history
 from ..agent.engine import Engine, TradeError
 from ..agent.playbook import STRATEGIES
 from ..agent.policy import sell_floor
@@ -276,6 +276,12 @@ def create_app(db_path: Optional[str] = None, start_engine: bool = True, cfg: Op
         live_only: bool = False,
     ) -> dict[str, Any]:
         return trade_history(engine, props, soccer, scope, offset, limit, live_only)
+
+    @app.get("/api/portfolio/pnl")
+    async def get_portfolio_pnl(
+        scope: PortfolioScope = "all", since: Optional[datetime] = None, live_only: bool = False,
+    ) -> dict[str, Any]:
+        return pnl_history(engine, props, soccer, scope, since, live_only)
 
     @app.get("/api/decisions")
     async def get_decisions(limit: int = 100, game_id: Optional[str] = None) -> list[dict[str, Any]]:

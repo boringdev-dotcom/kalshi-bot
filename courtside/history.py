@@ -8,10 +8,18 @@ shows it can land a minute either side, so each transfer is matched to that jump
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
+PACIFIC = ZoneInfo("America/Los_Angeles")
 MATCH_WINDOW = timedelta(minutes=20)
+
+
+def pacific_day_start(now: datetime) -> datetime:
+    """Midnight in Los Angeles as a UTC instant, including on 23- and 25-hour days."""
+    midnight = now.astimezone(PACIFIC).replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+    return midnight.astimezone(timezone.utc)
 
 
 def _t(ts: str) -> datetime:

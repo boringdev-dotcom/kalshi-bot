@@ -7,7 +7,7 @@ All shapes are defined in [`frontend/src/types.ts`](../frontend/src/types.ts).
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
-| GET | `/api/state` | | `AppState` |
+| GET | `/api/state` | | `AppState`. The account includes `pnl_day_start`, Pacific midnight expressed in UTC, and `pnl_today`, the NBA agent’s daily result including open NBA positions. |
 | PUT | `/api/settings` | `Partial<Settings>` | `AppState` |
 | POST | `/api/agent/start` | | `AppState` |
 | POST | `/api/agent/pause` | | `AppState` |
@@ -17,6 +17,8 @@ All shapes are defined in [`frontend/src/types.ts`](../frontend/src/types.ts).
 | POST | `/api/positions/{id}/close` | | `Trade` |
 | GET | `/api/portfolio` | | Open filled player props and all-time settled results. In paper mode also returns live game totals for read-only viewing. |
 | GET | `/api/portfolio/history?scope=all&offset=0&limit=25` | | `{ items, has_more }` in closing order, newest first. Scopes are `all` (NBA games and, for live trading, props), `games`, `props`, `agent`, `user` and `soccer`. Use `live_only=true` to view live NBA results from paper mode. |
+| GET | `/api/portfolio/pnl?scope=all` | | `{ points: [{ ts, value }], count, change }` for `all`, `games`, `props` or `soccer`. Cumulative settled P&L in dollars starts at zero at the optional ISO timestamp `since`. Omitting it includes all closed trades. `live_only` works as in history. |
+| GET | `/api/account/history` | | Account value over time, adjusted for deposits and withdrawals. Accepts an optional ISO timestamp `since`. |
 | GET | `/api/trades?limit=100` | | `Trade[]` (newest first) |
 | GET | `/api/decisions?limit=100&game_id=` | | `Decision[]` (newest first) |
 | POST | `/api/orders` | `OrderRequest` (any ticker: game total, quarter total or quarter spread) | `Position` |

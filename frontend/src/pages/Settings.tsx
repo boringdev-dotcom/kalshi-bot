@@ -31,7 +31,7 @@ const limits = [
   {
     key: 'max_daily_loss',
     label: 'Daily loss',
-    help: 'Stop opening new trades at this loss for the day.',
+    help: 'The NBA agent counts closed trades and open gains or losses. The daily limit resets at midnight Pacific time.',
     min: 1,
     max: 100000,
     unit: '$',

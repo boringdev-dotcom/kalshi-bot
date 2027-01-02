@@ -123,8 +123,8 @@ function Help() {
           </div>
           <div>
             <h3 className="mb-1 text-sm font-semibold text-white">Manage your orders</h3>
-            Portfolio combines live NBA games and filled player props. Use the filter to see either one or soccer.
-            Settled P&amp;L includes closed trades. The chart tracks the whole account.
+            Today’s P&amp;L includes NBA games and player props settled since midnight Pacific time. Select the Markets
+            summary to see the same period in Portfolio. Expand the balance row for account value, including open positions.
           </div>
           <div className="hidden border-t border-hair pt-4 md:block">
             <h3 className="mb-3 text-sm font-semibold text-white">Keyboard shortcuts</h3>

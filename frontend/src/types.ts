@@ -55,6 +55,9 @@ export interface Account {
   cash: number
   equity: number
   exposure: number
+  /** Pacific midnight in UTC. Shared by the daily P&L and account value views. */
+  pnl_day_start: string
+  /** The NBA agent's daily loss calculation includes open game P&L. */
   pnl_today: number
   pnl_total: number
   wins: number

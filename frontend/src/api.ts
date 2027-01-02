@@ -1,6 +1,6 @@
 import type {
-  AnalyticsPayload,
   Account,
+  AnalyticsPayload,
   AppState,
   BenchmarksPayload,
   ChatEvent,
@@ -38,6 +38,12 @@ export interface FavPick {
   model_p: number
   edge: number
   reason: string
+}
+
+export interface PnlHistory {
+  points: { ts: string; value: number }[]
+  change: number
+  count: number
 }
 
 export interface AccountHistory {
@@ -126,7 +132,11 @@ export const api = {
   trades: (limit = 100) => req<Trade[]>(`/trades${qs({ limit })}`),
   portfolio: () => req<{ props: PropPortfolio; live_games: PortfolioResults | null }>('/portfolio'),
   portfolioHistory: (scope: PortfolioScope | 'agent' | 'user', offset: number, limit: number, liveOnly: boolean) =>
-    req<{ items: HistoryEntry[]; has_more: boolean }>(`/portfolio/history${qs({ scope, offset, limit, live_only: liveOnly ? 1 : undefined })}`),
+    req<{ items: HistoryEntry[]; has_more: boolean }>(
+      `/portfolio/history${qs({ scope, offset, limit, live_only: liveOnly ? 1 : undefined })}`,
+    ),
+  portfolioPnl: (scope: PortfolioScope, since: string | undefined, liveOnly: boolean) =>
+    req<PnlHistory>(`/portfolio/pnl${qs({ scope, since, live_only: liveOnly ? 1 : undefined })}`),
   decisions: (limit = 100, gameId?: string) => req<Decision[]>(`/decisions${qs({ limit, game_id: gameId })}`),
   placeOrder: (order: OrderRequest) => req<Position>('/orders', json('POST', order)),
 
