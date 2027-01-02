@@ -377,7 +377,7 @@ async def _sync_espn_boxscores(
     async def _one(item: tuple[dict[str, Any], str, int, str, str]) -> Optional[tuple[tuple[Any, ...], list[tuple[Any, ...]]]]:
         g, s_ymd, st_ts, away, home = item
         eid = str(g["espn_id"])
-        d = await _get_json_retry(client, ESPN_SUMMARY.format(eid=eid), sem=sem)
+        d = await _get_json_retry(client, ESPN_SUMMARY, {"event": eid}, sem=sem)
         if not d:
             return None
         prows = parse_espn_boxscore(d, eid, home, away)
