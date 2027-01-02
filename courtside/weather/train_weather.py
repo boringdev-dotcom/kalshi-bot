@@ -71,24 +71,32 @@ MODEL_KEYS: tuple[str, ...] = (
 TEMP_FEATURE_NAMES: list[str] = [
     "city_idx",
     "cp_hour",
-    "has_day0",
+    "has_nbs",
     "has_obs",
     "sin_doy",
     "cos_doy",
-    "ens_mean_f",
-    "ens_std_f",
-    "ens_min_f",
-    "ens_max_f",
-    "ens_range_f",
-    "m_hrrr_diff",
-    "m_gfs_diff",
-    "m_ecmwf_diff",
-    "m_icon_diff",
-    "m_gem_diff",
-    "shift_0_1_mean",
-    "shift_1_2_mean",
-    "bias_14d_ens",
-    "bias_60d_ens",
+    "base_pred_f",
+    "om_d1_ens_mean_f",
+    "om_d1_ens_std_f",
+    "om_d1_ens_min_f",
+    "om_d1_ens_max_f",
+    "om_d1_ens_range_f",
+    "m_hrrr_d1_diff",
+    "m_gfs_d1_diff",
+    "m_ecmwf_d1_diff",
+    "m_icon_d1_diff",
+    "m_gem_d1_diff",
+    "om_shift_d1_d2",
+    "nbs_txn_minus_om_d1",
+    "nbs_max_tmp_minus_txn",
+    "nbs_xnd_f",
+    "nbs_rev_f",
+    "nbs_age_hrs",
+    "nbs_aft_sky",
+    "nbs_aft_wsp",
+    "nbs_aft_sol",
+    "bias_14d_base",
+    "bias_60d_base",
     "bias_60d_hrrr",
     "bias_60d_ecmwf",
     "peak_hour_pred",
@@ -99,15 +107,18 @@ TEMP_FEATURE_NAMES: list[str] = [
     "aft_wind_sin",
     "aft_wind_cos",
     "day_precip_mm",
-    "obs_max_minus_ens",
-    "obs_now_minus_ens",
-    "obs_now_minus_hrrr_hr",
-    "obs_now_minus_ecmwf_hr",
-    "obs_now_minus_ens_hr",
+    "obs_max_minus_base",
+    "obs_now_minus_base",
+    "obs_now_minus_nbs_hr",
+    "obs_now_minus_hrrr_d1_hr",
+    "obs_now_minus_ecmwf_d1_hr",
+    "obs_now_minus_ens_d1_hr",
     "obs_heat_rate_2h",
     "obs_wind_kt",
     "obs_cloud_pct",
 ]
+
+TEMP_FEAT_IDX: dict[str, int] = {name: i for i, name in enumerate(TEMP_FEATURE_NAMES)}
 
 MARKET_WEATHER_FEATURES: list[str] = [
     "p_core",
@@ -130,11 +141,14 @@ MARKET_WEATHER_FEATURES: list[str] = [
     "dist_mu_to_center_z",
     "mu_sigma",
     "cp_hour",
+    "has_nbs",
     "has_obs",
     "obs_max_minus_hi",
-    "obs_now_minus_ens_hr",
-    "ens_std_f",
-    "shift_0_1_mean",
+    "obs_now_minus_hr_pred",
+    "om_d1_ens_std_f",
+    "nbs_xnd_f",
+    "nbs_rev_f",
+    "nbs_txn_minus_om_d1",
     "city_idx",
     "sin_doy",
     "cos_doy",
@@ -231,6 +245,26 @@ def _extract_model_hourly(om: dict[str, Any], var_base: str, model: str, run_suf
     return om.get(key)
 
 
+def _interp_nbs_hour_temp(hr_map: dict[str, Any], target_hour: int) -> Optional[float]:
+    """Linearly interpolate NOAA NBS 3-hourly local temperature to `target_hour`."""
+    if not hr_map:
+        return None
+    pts = sorted((int(h), float(v)) for h, v in hr_map.items() if v is not None)
+    if not pts:
+        return None
+    for h, v in pts:
+        if h == target_hour:
+            return v
+    below = [(h, v) for h, v in pts if h < target_hour]
+    above = [(h, v) for h, v in pts if h > target_hour]
+    if below and above:
+        h0, v0 = below[-1]
+        h1, v1 = above[0]
+        w = (target_hour - h0) / max(h1 - h0, 1)
+        return v0 + w * (v1 - v0)
+    return below[-1][1] if below else above[0][1]
+
+
 def _extract_temp_features(
     st: WeatherStation,
     target_date: str,
@@ -240,62 +274,62 @@ def _extract_temp_features(
     om: dict[str, Any],
     obs_list: list[list[Any]],
     bias_state: StationBiasState,
+    mos_runs: Optional[list[dict[str, Any]]] = None,
+    mos_publish_lag_s: int = 5400,
 ) -> Optional[tuple[list[float], float, Optional[float], float]]:
-    """Build strictly causal temperature feature vector at one checkpoint.
+    """Build strictly ZERO-LEAKAGE temperature feature vector at one checkpoint.
 
-    Returns `(feat_vec, ens_mean_f, obs_max_so_far, obs_now_minus_ens_hr)`.
+    CRITICAL ANTI-LEAKAGE GUARANTEES:
+      1. Open-Meteo Day-0 (`""` suffix) is COMPLETELY BANNED at every checkpoint because Open-Meteo
+         stitches 0-hour afternoon analyses into Day-0. Only `_previous_day1` & `_previous_day2` are read.
+      2. NOAA NBS MOS runs are filtered strictly to `rt <= cp_ts - mos_publish_lag_s` (90-min buffer).
+      3. Airport ASOS observations are used ONLY on target day (`cp_day_offset >= 0`) and filtered
+         strictly to `valid_ts <= cp_ts - 600` (10-min buffer).
+
+    Returns `(feat_vec, base_pred_f, obs_max_so_far, obs_now_minus_hr_pred)`.
     """
-    has_day0 = 1.0 if cp_day_offset >= 0 else 0.0
-    # Strict causal rule: on D-1, ONLY use `_previous_day1` and `_previous_day2`!
-    primary_suffix = "" if has_day0 else "_previous_day1"
-    prev_suffix = "_previous_day1" if has_day0 else "_previous_day2"
+    is_target_day = cp_day_offset >= 0
 
-    day_max_by_m: dict[str, Optional[float]] = {}
-    prev_max_by_m: dict[str, Optional[float]] = {}
+    # 1. Strictly pre-day Open-Meteo Previous Runs (`_previous_day1` & `_previous_day2` ONLY!)
+    d1_max_by_m: dict[str, Optional[float]] = {}
     d2_max_by_m: dict[str, Optional[float]] = {}
-    hr_by_m: dict[str, Optional[list[Any]]] = {}
+    hr_d1_by_m: dict[str, Optional[list[Any]]] = {}
     peak_hours: list[int] = []
     min_vals: list[float] = []
 
     for m in MODEL_KEYS:
-        arr_p = _extract_model_hourly(om, "temperature_2m", m, primary_suffix)
-        mx_p, pk_i = _safe_max(arr_p)
-        day_max_by_m[m] = mx_p
-        hr_by_m[m] = arr_p
-        if mx_p is not None:
+        arr_d1 = _extract_model_hourly(om, "temperature_2m", m, "_previous_day1")
+        mx_d1, pk_i = _safe_max(arr_d1)
+        d1_max_by_m[m] = mx_d1
+        hr_d1_by_m[m] = arr_d1
+        if mx_d1 is not None:
             peak_hours.append(pk_i)
-            nums = [float(v) for v in (arr_p or []) if v is not None]
+            nums = [float(v) for v in (arr_d1 or []) if v is not None]
             if nums:
                 min_vals.append(min(nums))
-        mx_prev, _ = _safe_max(_extract_model_hourly(om, "temperature_2m", m, prev_suffix))
-        prev_max_by_m[m] = mx_prev
         mx_d2, _ = _safe_max(_extract_model_hourly(om, "temperature_2m", m, "_previous_day2"))
         d2_max_by_m[m] = mx_d2
 
-    valid_maxes = [v for v in day_max_by_m.values() if v is not None]
-    if len(valid_maxes) < 2:
+    valid_d1 = [v for v in d1_max_by_m.values() if v is not None]
+    if len(valid_d1) < 2:
         return None
-    ens_mean = float(np.mean(valid_maxes))
-    ens_std = float(np.std(valid_maxes))
-    ens_min = float(min(valid_maxes))
-    ens_max = float(max(valid_maxes))
-    ens_range = ens_max - ens_min
+    om_d1_mean = float(np.mean(valid_d1))
+    om_d1_std = float(np.std(valid_d1))
+    om_d1_min = float(min(valid_d1))
+    om_d1_max = float(max(valid_d1))
+    om_d1_range = om_d1_max - om_d1_min
+    shifts_12 = [d1_max_by_m[m] - d2_max_by_m[m] for m in MODEL_KEYS if d1_max_by_m[m] is not None and d2_max_by_m[m] is not None]
+    om_shift_d1_d2 = _safe_mean(shifts_12, 0.0)
 
-    # Forecast revision trends (warming vs cooling across consecutive model runs)
-    shifts_01 = [day_max_by_m[m] - prev_max_by_m[m] for m in MODEL_KEYS if day_max_by_m[m] is not None and prev_max_by_m[m] is not None]
-    shifts_12 = [prev_max_by_m[m] - d2_max_by_m[m] for m in MODEL_KEYS if prev_max_by_m[m] is not None and d2_max_by_m[m] is not None]
-    shift_0_1 = _safe_mean(shifts_01, 0.0) if has_day0 else 0.0
-    shift_1_2 = _safe_mean(shifts_12, 0.0) if has_day0 else _safe_mean(shifts_01, 0.0)
-
-    # Afternoon meteorology (12:00-17:00 local) from strictly causal run suffix
+    # Afternoon meteorology strictly from `_previous_day1` (never Day-0!)
     aft_clouds, aft_dew_deps, aft_winds, aft_wsin, aft_wcos, precips = [], [], [], [], [], []
     for m in ("gfs_seamless", "ecmwf_ifs025", "icon_seamless"):
-        cl = _extract_model_hourly(om, "cloud_cover", m, primary_suffix) or []
-        dp = _extract_model_hourly(om, "dew_point_2m", m, primary_suffix) or []
-        tp = hr_by_m.get(m) or []
-        ws = _extract_model_hourly(om, "wind_speed_10m", m, primary_suffix) or []
-        wd = _extract_model_hourly(om, "wind_direction_10m", m, primary_suffix) or []
-        pr = _extract_model_hourly(om, "precipitation", m, primary_suffix) or []
+        cl = _extract_model_hourly(om, "cloud_cover", m, "_previous_day1") or []
+        dp = _extract_model_hourly(om, "dew_point_2m", m, "_previous_day1") or []
+        tp = hr_d1_by_m.get(m) or []
+        ws = _extract_model_hourly(om, "wind_speed_10m", m, "_previous_day1") or []
+        wd = _extract_model_hourly(om, "wind_direction_10m", m, "_previous_day1") or []
+        pr = _extract_model_hourly(om, "precipitation", m, "_previous_day1") or []
         for h_i in range(12, min(18, len(cl))):
             if cl[h_i] is not None:
                 aft_clouds.append(float(cl[h_i]))
@@ -316,18 +350,58 @@ def _extract_temp_features(
     aft_wind_cos = _safe_mean(aft_wcos, 0.0)
     day_precip = float(sum(precips) / 3.0) if precips else 0.0
 
-    # Strictly causal intraday ASOS observations (ONLY on target day, valid_ts <= cp_ts - 600s)
+    # 2. Strictly causal NOAA NBS MOS forecast (`rt <= cp_ts - 5400`)
+    has_nbs = 0.0
+    nbs_txn: Optional[float] = None
+    nbs_max_tmp: Optional[float] = None
+    nbs_xnd = 2.5
+    nbs_rev = 0.0
+    nbs_age_hrs = 24.0
+    nbs_aft_sky = aft_cloud
+    nbs_aft_wsp = aft_wind * 0.87
+    nbs_aft_sol = 0.0
+    nbs_hr_map: dict[str, Any] = {}
+
+    if mos_runs:
+        rt_cutoff = cp_ts - mos_publish_lag_s
+        avail = [r for r in mos_runs if int(r.get("rt") or 0) <= rt_cutoff]
+        avail_txn = [r for r in avail if r.get("txn") is not None]
+        if avail_txn:
+            latest = avail_txn[-1]
+            has_nbs = 1.0
+            nbs_txn = float(latest["txn"])
+            nbs_max_tmp = float(latest["max_tmp"]) if latest.get("max_tmp") is not None else nbs_txn
+            if latest.get("xnd") is not None:
+                nbs_xnd = float(latest["xnd"])
+            nbs_age_hrs = max(0.0, (cp_ts - int(latest["rt"])) / 3600.0)
+            if latest.get("aft_sky") is not None:
+                nbs_aft_sky = float(latest["aft_sky"])
+            if latest.get("aft_wsp") is not None:
+                nbs_aft_wsp = float(latest["aft_wsp"])
+            if latest.get("aft_sol") is not None:
+                nbs_aft_sol = float(latest["aft_sol"])
+            nbs_hr_map = latest.get("hr") or {}
+            # Revision vs the most recent run issued at least 6 hours earlier
+            earlier_nbs = [r for r in avail_txn if int(r["rt"]) <= int(latest["rt"]) - 6 * 3600]
+            if earlier_nbs:
+                nbs_rev = nbs_txn - float(earlier_nbs[-1]["txn"])
+
+    # Anchor base temperature forecast to strictly causal NOAA NBS `txn` when available, else OM Day-1 ensemble
+    base_pred = nbs_txn if nbs_txn is not None else om_d1_mean
+
+    # 3. Strictly causal intraday ASOS observations (ONLY on target day, valid_ts <= cp_ts - 600s)
     has_obs = 0.0
     obs_max: Optional[float] = None
     obs_now: Optional[float] = None
+    obs_now_minus_nbs_hr = 0.0
     obs_now_minus_hrrr_hr = 0.0
     obs_now_minus_ecmwf_hr = 0.0
     obs_now_minus_ens_hr = 0.0
     obs_heat_rate_2h = 0.0
     obs_wind_kt = 0.0
-    obs_cloud_pct = aft_cloud
+    obs_cloud_pct = nbs_aft_sky
 
-    if has_day0 and obs_list:
+    if is_target_day and obs_list:
         tz = ZoneInfo(st.tz)
         d_obj = date.fromisoformat(target_date)
         day_start_ts = int(datetime(d_obj.year, d_obj.month, d_obj.day, 0, 0, tzinfo=tz).timestamp())
@@ -338,22 +412,24 @@ def _extract_temp_features(
             obs_max = max(float(o[1]) for o in today_obs)
             last = today_obs[-1]
             obs_now = float(last[1])
-            obs_wind_kt = float(last[3]) if last[3] is not None else aft_wind * 0.87
+            obs_wind_kt = float(last[3]) if last[3] is not None else nbs_aft_wsp
             if last[5] is not None:
                 obs_cloud_pct = float(last[5])
-            # 2-hour heating rate (F per hour)
             earlier = [o for o in today_obs if last[0] - 9000 <= o[0] <= last[0] - 5400]
             if earlier:
                 dt_h = max((last[0] - earlier[-1][0]) / 3600.0, 0.5)
                 obs_heat_rate_2h = (obs_now - float(earlier[-1][1])) / dt_h
-            # Real-time airport temperature minus what weather models predicted for THIS exact local hour!
+
             hr_idx = max(0, min(23, cp_local_hour))
-            hrrr_arr = hr_by_m.get("ncep_hrrr_conus") or []
-            ecmwf_arr = hr_by_m.get("ecmwf_ifs025") or []
+            nbs_hr_p = _interp_nbs_hour_temp(nbs_hr_map, hr_idx)
+            if nbs_hr_p is not None:
+                obs_now_minus_nbs_hr = obs_now - nbs_hr_p
+            hrrr_arr = hr_d1_by_m.get("ncep_hrrr_conus") or []
+            ecmwf_arr = hr_d1_by_m.get("ecmwf_ifs025") or []
             hr_preds = [
-                float(hr_by_m[m][hr_idx])
+                float(hr_d1_by_m[m][hr_idx])
                 for m in MODEL_KEYS
-                if hr_by_m.get(m) and hr_idx < len(hr_by_m[m]) and hr_by_m[m][hr_idx] is not None
+                if hr_d1_by_m.get(m) and hr_idx < len(hr_d1_by_m[m]) and hr_d1_by_m[m][hr_idx] is not None
             ]
             if hr_preds:
                 obs_now_minus_ens_hr = obs_now - float(np.mean(hr_preds))
@@ -369,36 +445,45 @@ def _extract_temp_features(
     feat = [
         float(st.city_idx),
         cp_hour_feat,
-        has_day0,
+        has_nbs,
         has_obs,
         math.sin(ang),
         math.cos(ang),
-        ens_mean,
-        ens_std,
-        ens_min,
-        ens_max,
-        ens_range,
-        (day_max_by_m["ncep_hrrr_conus"] - ens_mean) if day_max_by_m["ncep_hrrr_conus"] is not None else 0.0,
-        (day_max_by_m["gfs_seamless"] - ens_mean) if day_max_by_m["gfs_seamless"] is not None else 0.0,
-        (day_max_by_m["ecmwf_ifs025"] - ens_mean) if day_max_by_m["ecmwf_ifs025"] is not None else 0.0,
-        (day_max_by_m["icon_seamless"] - ens_mean) if day_max_by_m["icon_seamless"] is not None else 0.0,
-        (day_max_by_m["gem_seamless"] - ens_mean) if day_max_by_m["gem_seamless"] is not None else 0.0,
-        shift_0_1,
-        shift_1_2,
+        base_pred,
+        om_d1_mean,
+        om_d1_std,
+        om_d1_min,
+        om_d1_max,
+        om_d1_range,
+        (d1_max_by_m["ncep_hrrr_conus"] - om_d1_mean) if d1_max_by_m["ncep_hrrr_conus"] is not None else 0.0,
+        (d1_max_by_m["gfs_seamless"] - om_d1_mean) if d1_max_by_m["gfs_seamless"] is not None else 0.0,
+        (d1_max_by_m["ecmwf_ifs025"] - om_d1_mean) if d1_max_by_m["ecmwf_ifs025"] is not None else 0.0,
+        (d1_max_by_m["icon_seamless"] - om_d1_mean) if d1_max_by_m["icon_seamless"] is not None else 0.0,
+        (d1_max_by_m["gem_seamless"] - om_d1_mean) if d1_max_by_m["gem_seamless"] is not None else 0.0,
+        om_shift_d1_d2,
+        (nbs_txn - om_d1_mean) if nbs_txn is not None else 0.0,
+        (nbs_max_tmp - nbs_txn) if (nbs_max_tmp is not None and nbs_txn is not None) else 0.0,
+        nbs_xnd,
+        nbs_rev,
+        nbs_age_hrs,
+        nbs_aft_sky,
+        nbs_aft_wsp,
+        nbs_aft_sol,
         bias_state.get_bias(st.series_ticker, "ens", window=14),
         bias_state.get_bias(st.series_ticker, "ens", window=60),
         bias_state.get_bias(st.series_ticker, "ncep_hrrr_conus", window=60),
         bias_state.get_bias(st.series_ticker, "ecmwf_ifs025", window=60),
         _safe_mean([float(h) for h in peak_hours], 14.0),
-        ens_mean - _safe_mean(min_vals, ens_mean - 15.0),
+        om_d1_mean - _safe_mean(min_vals, om_d1_mean - 15.0),
         aft_cloud,
         aft_dew_dep,
         aft_wind,
         aft_wind_sin,
         aft_wind_cos,
         day_precip,
-        (obs_max - ens_mean) if obs_max is not None else 0.0,
-        (obs_now - ens_mean) if obs_now is not None else 0.0,
+        (obs_max - base_pred) if obs_max is not None else 0.0,
+        (obs_now - base_pred) if obs_now is not None else 0.0,
+        obs_now_minus_nbs_hr,
         obs_now_minus_hrrr_hr,
         obs_now_minus_ecmwf_hr,
         obs_now_minus_ens_hr,
@@ -406,7 +491,8 @@ def _extract_temp_features(
         obs_wind_kt,
         obs_cloud_pct,
     ]
-    return feat, ens_mean, obs_max, obs_now_minus_ens_hr
+    obs_hr_res = obs_now_minus_nbs_hr if has_nbs else obs_now_minus_ens_hr
+    return feat, base_pred, obs_max, obs_hr_res
 
 
 def _infer_high_from_markets(mkts: list[dict[str, Any]]) -> Optional[float]:
@@ -453,6 +539,13 @@ def build_weather_dataset(db_path: Path = DEFAULT_WEATHER_DB) -> dict[str, Any]:
     obs_by_station_udate: dict[tuple[str, str], list[list[Any]]] = {}
     for r in conn.execute("SELECT series_ticker, obs_date, obs_zlib FROM station_obs").fetchall():
         obs_by_station_udate[(r["series_ticker"], r["obs_date"])] = json.loads(zlib.decompress(r["obs_zlib"]).decode("utf-8"))
+
+    mos_map: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    has_mos_tbl = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='mos_runs'").fetchone()
+    if has_mos_tbl:
+        for r in conn.execute("SELECT series_ticker, target_date, mos_zlib FROM mos_runs").fetchall():
+            mos_map[(r["series_ticker"], r["target_date"])] = json.loads(zlib.decompress(r["mos_zlib"]).decode("utf-8"))
+    print(f"[weather] Loaded {len(mos_map):,} strictly timestamped NOAA NBS MOS city-days", flush=True)
 
     # Group settled markets by (target_date, series_ticker) strictly chronologically!
     m_rows = conn.execute(
@@ -508,26 +601,27 @@ def build_weather_dataset(db_path: Path = DEFAULT_WEATHER_DB) -> dict[str, Any]:
             obs_comb.sort(key=lambda x: x[0])
 
             tz = ZoneInfo(st.tz)
-            # Record Day-0 ensemble prediction for end-of-day bias update
-            d0_preds = {m: _safe_max(_extract_model_hourly(om, "temperature_2m", m, ""))[0] for m in MODEL_KEYS}
-            v_d0 = [v for v in d0_preds.values() if v is not None]
-            if v_d0:
-                day_updates.append((series, actual_high, d0_preds, float(np.mean(v_d0))))
+            mos_runs = mos_map.get((series, t_date)) or []
+            # Record strictly pre-day (`_previous_day1`) predictions for end-of-day bias update (never Day-0!)
+            d1_preds = {m: _safe_max(_extract_model_hourly(om, "temperature_2m", m, "_previous_day1"))[0] for m in MODEL_KEYS}
+            v_d1 = [v for v in d1_preds.values() if v is not None]
+            if v_d1:
+                day_updates.append((series, actual_high, d1_preds, float(np.mean(v_d1))))
 
             for cp_name, day_off, loc_hr in CHECKPOINTS:
                 cp_d = d_obj + timedelta(days=day_off)
                 cp_dt = datetime(cp_d.year, cp_d.month, cp_d.day, loc_hr, 0, tzinfo=tz)
                 cp_ts = int(cp_dt.timestamp())
 
-                res = _extract_temp_features(st, t_date, day_off, loc_hr, cp_ts, om, obs_comb, bias_state)
+                res = _extract_temp_features(st, t_date, day_off, loc_hr, cp_ts, om, obs_comb, bias_state, mos_runs=mos_runs)
                 if res is None:
                     continue
-                t_feat, ens_mean, obs_max, obs_res_hr = res
+                t_feat, base_pred, obs_max, obs_res_hr = res
                 temp_idx = len(temp_X)
                 temp_X.append(t_feat)
-                temp_y.append(actual_high - ens_mean)
+                temp_y.append(actual_high - base_pred)
                 temp_actual.append(actual_high)
-                temp_ens.append(ens_mean)
+                temp_ens.append(base_pred)
                 temp_date.append(t_date)
                 temp_cp.append(cp_name)
                 temp_city.append(series)
@@ -989,15 +1083,18 @@ def train_weather_models(
             1.0 if rec["strike_type"] == "less" else 0.0,
             dist_z,
             sd,
-            float(tf[1]),   # cp_hour
-            float(tf[3]),   # has_obs
+            float(tf[TEMP_FEAT_IDX["cp_hour"]]),
+            float(tf[TEMP_FEAT_IDX["has_nbs"]]),
+            float(tf[TEMP_FEAT_IDX["has_obs"]]),
             obs_max_minus_hi,
             float(data["temp_obs_res"][tidx]),
-            float(tf[7]),   # ens_std_f
-            float(tf[16]),  # shift_0_1_mean
+            float(tf[TEMP_FEAT_IDX["om_d1_ens_std_f"]]),
+            float(tf[TEMP_FEAT_IDX["nbs_xnd_f"]]),
+            float(tf[TEMP_FEAT_IDX["nbs_rev_f"]]),
+            float(tf[TEMP_FEAT_IDX["nbs_txn_minus_om_d1"]]),
             float(rec["city_idx"]),
-            float(tf[4]),   # sin_doy
-            float(tf[5]),   # cos_doy
+            float(tf[TEMP_FEAT_IDX["sin_doy"]]),
+            float(tf[TEMP_FEAT_IDX["cos_doy"]]),
         ])
         y_m.append(rec["won"])
         m_date_id.append(date_to_id[td])
@@ -1124,7 +1221,9 @@ def train_weather_models(
     ]
 
     meta = {
-        "version": "weather_v1",
+        "version": "weather_v1_strict_causal_mos",
+        "openmeteo_day0_banned": True,
+        "mos_publish_lag_s": 5400,
         "sd_scale": round(sd_scale, 4),
         "dates": {
             "total": len(dates),

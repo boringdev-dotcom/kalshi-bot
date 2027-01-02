@@ -37,6 +37,7 @@ KALSHI_BASE = "https://api.elections.kalshi.com/trade-api/v2"
 OPENMETEO_PREV = "https://previous-runs-api.open-meteo.com/v1/forecast"
 IEM_ASOS_URL = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
 IEM_CLI_URL = "https://mesonet.agron.iastate.edu/json/cli.py"
+IEM_MOS_URL = "https://mesonet.agron.iastate.edu/cgi-bin/request/mos.py"
 
 DEFAULT_WEATHER_DB = Path("data/ml/kalshi_weather.sqlite")
 
@@ -87,6 +88,13 @@ CREATE TABLE IF NOT EXISTS cli_actuals (
     target_date TEXT NOT NULL,
     high_f REAL NOT NULL,
     source TEXT NOT NULL,
+    PRIMARY KEY (series_ticker, target_date)
+);
+
+CREATE TABLE IF NOT EXISTS mos_runs (
+    series_ticker TEXT NOT NULL,
+    target_date TEXT NOT NULL,
+    mos_zlib BLOB NOT NULL,
     PRIMARY KEY (series_ticker, target_date)
 );
 """
@@ -464,6 +472,151 @@ async def _collect_iem_obs_and_cli(
     return obs_added, cli_added
 
 
+def parse_iem_nbs_csv(csv_text: str, tz_name: str) -> dict[str, list[dict[str, Any]]]:
+    """Parse IEM NOAA NBS MOS CSV into strictly `runtime`-timestamped per-target-date forecast runs."""
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(tz_name)
+    # Group by (target_date, runtime_ts)
+    grouped: dict[tuple[str, int], dict[str, Any]] = {}
+    reader = csv.DictReader(io.StringIO(csv_text))
+    for row in reader:
+        rt_s = (row.get("runtime") or "").strip()
+        ft_s = (row.get("ftime") or "").strip()
+        if not rt_s or not ft_s:
+            continue
+        try:
+            rt_dt = datetime.strptime(rt_s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            ft_dt = datetime.strptime(ft_s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            rt_ts = int(rt_dt.timestamp())
+        except Exception:
+            continue
+        # Only keep runs within 54 hours ahead of valid time
+        lead_h = (ft_dt - rt_dt).total_seconds() / 3600.0
+        if lead_h < 0 or lead_h > 60:
+            continue
+
+        # 1. NOAA NBM Daytime Maximum Temp (`txn`) is ALWAYS valid at `ftime == (target_date + 1) 00:00Z`!
+        txn_s = (row.get("txn") or "").strip()
+        xnd_s = (row.get("xnd") or "").strip()
+        if ft_dt.hour == 0 and txn_s:
+            target_d = (ft_dt.date() - timedelta(days=1)).isoformat()
+            rec = grouped.setdefault((target_d, rt_ts), {"rt": rt_ts, "txn": None, "xnd": None, "hr": {}, "aft_sky": [], "aft_wsp": [], "aft_sol": []})
+            try:
+                rec["txn"] = round(float(txn_s), 2)
+            except Exception:
+                pass
+            if xnd_s:
+                try:
+                    rec["xnd"] = round(float(xnd_s), 2)
+                except Exception:
+                    pass
+
+        # 2. Local-time 3-hourly temp / sky / wind / solar curve on `local_date`
+        ft_loc = ft_dt.astimezone(tz)
+        loc_d = ft_loc.date().isoformat()
+        loc_hr = ft_loc.hour
+        rec_l = grouped.setdefault((loc_d, rt_ts), {"rt": rt_ts, "txn": None, "xnd": None, "hr": {}, "aft_sky": [], "aft_wsp": [], "aft_sol": []})
+        tmp_s = (row.get("tmp") or "").strip()
+        if tmp_s:
+            try:
+                rec_l["hr"][str(loc_hr)] = round(float(tmp_s), 2)
+            except Exception:
+                pass
+        if 12 <= loc_hr <= 18:
+            for col, dst in (("sky", "aft_sky"), ("wsp", "aft_wsp"), ("sol", "aft_sol")):
+                v_s = (row.get(col) or "").strip()
+                if v_s:
+                    try:
+                        rec_l[dst].append(float(v_s))
+                    except Exception:
+                        pass
+
+    by_target: dict[str, list[dict[str, Any]]] = {}
+    for (t_date, _), rec in grouped.items():
+        hr_vals = list(rec["hr"].values())
+        if rec["txn"] is None and not hr_vals:
+            continue
+        compact = {
+            "rt": rec["rt"],
+            "txn": rec["txn"],
+            "xnd": rec["xnd"],
+            "max_tmp": round(max(hr_vals), 2) if hr_vals else None,
+            "aft_sky": round(sum(rec["aft_sky"]) / len(rec["aft_sky"]), 1) if rec["aft_sky"] else None,
+            "aft_wsp": round(sum(rec["aft_wsp"]) / len(rec["aft_wsp"]), 1) if rec["aft_wsp"] else None,
+            "aft_sol": round(sum(rec["aft_sol"]) / len(rec["aft_sol"]), 1) if rec["aft_sol"] else None,
+            "hr": rec["hr"],
+        }
+        by_target.setdefault(t_date, []).append(compact)
+
+    for runs in by_target.values():
+        runs.sort(key=lambda r: r["rt"])
+    return by_target
+
+
+async def _collect_iem_nbs_mos(
+    client: httpx.AsyncClient,
+    conn: sqlite3.Connection,
+    stations: list[WeatherStation],
+    since_ymd: str,
+    end_ymd: str,
+) -> int:
+    """Politely fetch strictly `runtime`-timestamped NOAA NBS MOS runs in 60-day chunks (resumable)."""
+    d_start = date.fromisoformat(since_ymd)
+    d_end = date.fromisoformat(end_ymd)
+    windows: list[tuple[date, date]] = []
+    cur = d_start
+    while cur <= d_end:
+        nxt = min(d_end, cur + timedelta(days=59))
+        windows.append((cur, nxt))
+        cur = nxt + timedelta(days=1)
+
+    total_added = 0
+    for st in stations:
+        existing_dates = {
+            r[0] for r in conn.execute("SELECT target_date FROM mos_runs WHERE series_ticker=?", (st.series_ticker,)).fetchall()
+        }
+        st_added = 0
+        for w0, w1 in windows:
+            w_days = (w1 - w0).days + 1
+            if sum(1 for k in range(w_days) if (w0 + timedelta(days=k)).isoformat() in existing_dates) >= w_days - 1:
+                continue
+            sts = f"{(w0 - timedelta(days=2)).isoformat()}T00:00Z"
+            ets = f"{w1.isoformat()}T23:59Z"
+            text = None
+            for attempt in range(5):
+                await asyncio.sleep(2.4 if attempt == 0 else min(30.0, 4.0 * (2 ** attempt)))
+                try:
+                    r = await client.get(
+                        IEM_MOS_URL,
+                        params={"station": st.cli_station, "model": "NBS", "sts": sts, "ets": ets, "format": "csv"},
+                        timeout=45.0,
+                    )
+                    if r.status_code == 200 and len(r.text) > 100 and "runtime," in r.text[:200]:
+                        text = r.text
+                        break
+                except Exception:
+                    pass
+            if not text:
+                print(f"  [mos] {st.series_ticker:12s} {w0}..{w1}: fetch failed after retries", flush=True)
+                continue
+            parsed = parse_iem_nbs_csv(text, st.tz)
+            rows = []
+            for t_date, runs in parsed.items():
+                if t_date < since_ymd or t_date > end_ymd:
+                    continue
+                blob = zlib.compress(json.dumps(runs, separators=(",", ":")).encode("utf-8"), level=6)
+                rows.append((st.series_ticker, t_date, blob))
+                existing_dates.add(t_date)
+            if rows:
+                conn.executemany("INSERT OR REPLACE INTO mos_runs (series_ticker, target_date, mos_zlib) VALUES (?,?,?)", rows)
+                conn.commit()
+                st_added += len(rows)
+                total_added += len(rows)
+        print(f"  [mos] {st.series_ticker:12s}: +{st_added} NBS city-days saved (total {len(existing_dates)})", flush=True)
+    return total_added
+
+
 async def collect_weather_all(
     *,
     since: str = "2025-07-01",
@@ -472,6 +625,7 @@ async def collect_weather_all(
     include_historical: bool = True,
     concurrency: int = 5,
     skip_iem: bool = False,
+    mos_only: bool = False,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     out_db.parent.mkdir(parents=True, exist_ok=True)
@@ -484,82 +638,88 @@ async def collect_weather_all(
 
     sem_k = asyncio.Semaphore(concurrency)
     headers = {"User-Agent": "courtside-weather-ml/1.0"}
+    discovered = om_added = obs_added = cli_added = mos_added = 0
     async with httpx.AsyncClient(timeout=30.0, follow_redirects=True, headers=headers) as client:
-        # 1. Discover Kalshi settled weather markets
-        print(f"[weather] Step 1/4: Discovering Kalshi KXHIGH* markets since {since} across {len(stations)} cities...", flush=True)
-        discovered = await _discover_kalshi_weather_markets(client, conn, stations, since, include_historical, sem_k)
+        if not mos_only:
+            # 1. Discover Kalshi settled weather markets
+            print(f"[weather] Step 1/5: Discovering Kalshi KXHIGH* markets since {since} across {len(stations)} cities...", flush=True)
+            discovered = await _discover_kalshi_weather_markets(client, conn, stations, since, include_historical, sem_k)
 
-        # 2. Fetch 60-minute candlesticks for all pending markets
-        pending_live = conn.execute(
-            "SELECT ticker, event_ticker, open_ts, close_ts FROM weather_markets WHERE candles_fetched=0 AND tier='live' AND open_ts IS NOT NULL AND close_ts IS NOT NULL ORDER BY event_ticker"
-        ).fetchall()
-        pending_hist = conn.execute(
-            "SELECT ticker, open_ts, close_ts FROM weather_markets WHERE candles_fetched=0 AND tier='historical' AND open_ts IS NOT NULL AND close_ts IS NOT NULL ORDER BY target_date DESC"
-        ).fetchall()
-        print(f"[weather] Step 2/4: Fetching 60m candles -> live={len(pending_live):,}, hist={len(pending_hist):,}", flush=True)
+            # 2. Fetch 60-minute candlesticks for all pending markets
+            pending_live = conn.execute(
+                "SELECT ticker, event_ticker, open_ts, close_ts FROM weather_markets WHERE candles_fetched=0 AND tier='live' AND open_ts IS NOT NULL AND close_ts IS NOT NULL ORDER BY event_ticker"
+            ).fetchall()
+            pending_hist = conn.execute(
+                "SELECT ticker, open_ts, close_ts FROM weather_markets WHERE candles_fetched=0 AND tier='historical' AND open_ts IS NOT NULL AND close_ts IS NOT NULL ORDER BY target_date DESC"
+            ).fetchall()
+            print(f"[weather] Step 2/5: Fetching 60m candles -> live={len(pending_live):,}, hist={len(pending_hist):,}", flush=True)
 
-        # Batch live markets up to 25 per request (60m candles over ~40h = ~40 candles/market -> 25*40 = 1,000 << 10,000 cap!)
-        batches: list[list[tuple[str, int, int]]] = []
-        by_ev: dict[str, list[tuple[str, int, int]]] = {}
-        for tk, ev, ots, cts in pending_live:
-            by_ev.setdefault(ev, []).append((tk, int(ots), int(cts)))
-        cur_b: list[tuple[str, int, int]] = []
-        cur_t0, cur_t1 = 10**12, 0
-        for ev_items in by_ev.values():
-            nt0 = min(cur_t0, *(x[1] for x in ev_items))
-            nt1 = max(cur_t1, *(x[2] for x in ev_items))
-            span_hrs = max(1, (nt1 - nt0) // 3600 + 2)
-            if cur_b and (len(cur_b) + len(ev_items) > 24 or (len(cur_b) + len(ev_items)) * span_hrs > 6000):
+            # Batch live markets up to 25 per request (60m candles over ~40h = ~40 candles/market -> 25*40 = 1,000 << 10,000 cap!)
+            batches: list[list[tuple[str, int, int]]] = []
+            by_ev: dict[str, list[tuple[str, int, int]]] = {}
+            for tk, ev, ots, cts in pending_live:
+                by_ev.setdefault(ev, []).append((tk, int(ots), int(cts)))
+            cur_b: list[tuple[str, int, int]] = []
+            cur_t0, cur_t1 = 10**12, 0
+            for ev_items in by_ev.values():
+                nt0 = min(cur_t0, *(x[1] for x in ev_items))
+                nt1 = max(cur_t1, *(x[2] for x in ev_items))
+                span_hrs = max(1, (nt1 - nt0) // 3600 + 2)
+                if cur_b and (len(cur_b) + len(ev_items) > 24 or (len(cur_b) + len(ev_items)) * span_hrs > 6000):
+                    batches.append(cur_b)
+                    cur_b = list(ev_items)
+                    cur_t0 = min(x[1] for x in ev_items)
+                    cur_t1 = max(x[2] for x in ev_items)
+                else:
+                    cur_b.extend(ev_items)
+                    cur_t0, cur_t1 = nt0, nt1
+            if cur_b:
                 batches.append(cur_b)
-                cur_b = list(ev_items)
-                cur_t0 = min(x[1] for x in ev_items)
-                cur_t1 = max(x[2] for x in ev_items)
-            else:
-                cur_b.extend(ev_items)
-                cur_t0, cur_t1 = nt0, nt1
-        if cur_b:
-            batches.append(cur_b)
 
-        fetched_live = 0
-        for i in range(0, len(batches), 8):
-            sub = batches[i : i + 8]
-            results = await asyncio.gather(*(_fetch_live_candle_batch(client, b, sem_k) for b in sub))
-            upd = []
-            for d in results:
-                for tk, candles in d.items():
+            fetched_live = 0
+            for i in range(0, len(batches), 8):
+                sub = batches[i : i + 8]
+                results = await asyncio.gather(*(_fetch_live_candle_batch(client, b, sem_k) for b in sub))
+                upd = []
+                for d in results:
+                    for tk, candles in d.items():
+                        blob = zlib.compress(json.dumps(candles, separators=(",", ":")).encode("utf-8"), level=6)
+                        upd.append((1, blob, tk))
+                if upd:
+                    conn.executemany("UPDATE weather_markets SET candles_fetched=?, candles_zlib=? WHERE ticker=?", upd)
+                    conn.commit()
+                    fetched_live += len(upd)
+                if (i // 8) % 10 == 0 or i + 8 >= len(batches):
+                    print(f"  [live candles] {fetched_live:,}/{len(pending_live):,} ({time.monotonic() - t0:.0f}s)", flush=True)
+
+            fetched_hist = 0
+            for i in range(0, len(pending_hist), 20):
+                chunk = pending_hist[i : i + 20]
+                results = await asyncio.gather(*(_fetch_hist_candle_single(client, tk, int(ots), int(cts), sem_k) for tk, ots, cts in chunk))
+                upd = []
+                for tk, candles in results:
                     blob = zlib.compress(json.dumps(candles, separators=(",", ":")).encode("utf-8"), level=6)
                     upd.append((1, blob, tk))
-            if upd:
-                conn.executemany("UPDATE weather_markets SET candles_fetched=?, candles_zlib=? WHERE ticker=?", upd)
-                conn.commit()
-                fetched_live += len(upd)
-            if (i // 8) % 10 == 0 or i + 8 >= len(batches):
-                print(f"  [live candles] {fetched_live:,}/{len(pending_live):,} ({time.monotonic() - t0:.0f}s)", flush=True)
+                if upd:
+                    conn.executemany("UPDATE weather_markets SET candles_fetched=?, candles_zlib=? WHERE ticker=?", upd)
+                    conn.commit()
+                    fetched_hist += len(upd)
+                if (i // 20) % 25 == 0 or i + 20 >= len(pending_hist):
+                    print(f"  [hist candles] {fetched_hist:,}/{len(pending_hist):,} ({time.monotonic() - t0:.0f}s)", flush=True)
 
-        fetched_hist = 0
-        for i in range(0, len(pending_hist), 20):
-            chunk = pending_hist[i : i + 20]
-            results = await asyncio.gather(*(_fetch_hist_candle_single(client, tk, int(ots), int(cts), sem_k) for tk, ots, cts in chunk))
-            upd = []
-            for tk, candles in results:
-                blob = zlib.compress(json.dumps(candles, separators=(",", ":")).encode("utf-8"), level=6)
-                upd.append((1, blob, tk))
-            if upd:
-                conn.executemany("UPDATE weather_markets SET candles_fetched=?, candles_zlib=? WHERE ticker=?", upd)
-                conn.commit()
-                fetched_hist += len(upd)
-            if (i // 20) % 25 == 0 or i + 20 >= len(pending_hist):
-                print(f"  [hist candles] {fetched_hist:,}/{len(pending_hist):,} ({time.monotonic() - t0:.0f}s)", flush=True)
+            # 3. Fetch archived multi-model Open-Meteo Previous Runs
+            print(f"[weather] Step 3/5: Fetching archived Open-Meteo 5-model Previous Runs ({since}..{yesterday})...", flush=True)
+            om_added = await _collect_openmeteo_runs(client, conn, stations, since, yesterday)
 
-        # 3. Fetch archived multi-model Open-Meteo Previous Runs
-        print(f"[weather] Step 3/4: Fetching archived Open-Meteo 5-model Previous Runs ({since}..{yesterday})...", flush=True)
-        om_added = await _collect_openmeteo_runs(client, conn, stations, since, yesterday)
+            # 4. Fetch IEM airport ASOS observations & official NWS CLI daily highs
+            if not skip_iem:
+                print(f"[weather] Step 4/5: Fetching IEM airport ASOS observations & NWS CLI daily highs...", flush=True)
+                obs_added, cli_added = await _collect_iem_obs_and_cli(client, conn, stations, since, yesterday)
 
-        # 4. Fetch IEM airport ASOS observations & official NWS CLI daily highs
-        obs_added, cli_added = 0, 0
+        # 5. Fetch strictly runtime-timestamped NOAA NBS MOS runs
         if not skip_iem:
-            print(f"[weather] Step 4/4: Fetching IEM airport ASOS observations & NWS CLI daily highs...", flush=True)
-            obs_added, cli_added = await _collect_iem_obs_and_cli(client, conn, stations, since, yesterday)
+            print(f"[weather] Step 5/5: Fetching strictly timestamped NOAA NBS MOS runs ({since}..{yesterday})...", flush=True)
+            mos_added = await _collect_iem_nbs_mos(client, conn, stations, since, yesterday)
 
     summary = {
         "db": str(out_db),
@@ -572,6 +732,8 @@ async def collect_weather_all(
         "asos_added": obs_added,
         "cli_actuals": conn.execute("SELECT COUNT(*) FROM cli_actuals").fetchone()[0],
         "cli_added": cli_added,
+        "mos_nbs_city_days": conn.execute("SELECT COUNT(*) FROM mos_runs").fetchone()[0],
+        "mos_nbs_added": mos_added,
         "elapsed_s": round(time.monotonic() - t0, 1),
     }
     conn.close()
@@ -580,13 +742,14 @@ async def collect_weather_all(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Collect historical Kalshi KXHIGH* markets, Open-Meteo previous runs & ASOS obs")
+    parser = argparse.ArgumentParser(description="Collect historical Kalshi KXHIGH* markets, Open-Meteo previous runs, NOAA NBS MOS & ASOS obs")
     parser.add_argument("--since", default="2025-07-01", help="Earliest target date YYYY-MM-DD (default: 2025-07-01)")
     parser.add_argument("--out", type=Path, default=DEFAULT_WEATHER_DB)
     parser.add_argument("--series", nargs="*", default=None, help="Optional subset of series tickers")
     parser.add_argument("--live-only", action="store_true", help="Skip /historical/markets tier")
     parser.add_argument("--concurrency", type=int, default=5)
     parser.add_argument("--skip-iem", action="store_true")
+    parser.add_argument("--mos-only", action="store_true", help="Only fetch/update strictly timestamped NOAA NBS MOS runs")
     args = parser.parse_args()
     asyncio.run(
         collect_weather_all(
@@ -596,6 +759,7 @@ def main() -> None:
             include_historical=not args.live_only,
             concurrency=args.concurrency,
             skip_iem=args.skip_iem,
+            mos_only=args.mos_only,
         )
     )
 

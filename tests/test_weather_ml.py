@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from courtside.weather.collect_weather import parse_weather_candles
+from courtside.weather.collect_weather import parse_iem_nbs_csv, parse_weather_candles
 from courtside.weather.stations import (
     STATION_BY_SERIES,
     WEATHER_STATIONS,
@@ -64,25 +64,56 @@ def test_parse_weather_market_and_candles():
     assert cands == [[100, 38, 41, 25.0], [200, 42, 44, 50.0]]
 
 
-def test_d_minus_1_checkpoint_never_leaks_day0_forecast_or_same_day_obs():
+def test_openmeteo_day0_and_future_mos_are_strictly_banned_at_all_checkpoints():
     st = STATION_BY_SERIES["KXHIGHNY"]
     bias = StationBiasState()
-    # Deliberately plant wildly different Day-0 (99F) vs Day-1 (50F) values to prove D-1 ignores Day-0!
+    # Plant poisoned 999.0F in Open-Meteo Day-0 to prove it is NEVER read at D-1, 08:00, OR 14:00!
     om = {
         "hour": list(range(24)),
-        "temperature_2m_gfs_seamless": [99.0] * 24,
+        "temperature_2m_gfs_seamless": [999.0] * 24,
         "temperature_2m_previous_day1_gfs_seamless": [50.0] * 24,
         "temperature_2m_previous_day2_gfs_seamless": [48.0] * 24,
-        "temperature_2m_ecmwf_ifs025": [99.0] * 24,
+        "temperature_2m_ecmwf_ifs025": [999.0] * 24,
         "temperature_2m_previous_day1_ecmwf_ifs025": [52.0] * 24,
         "temperature_2m_previous_day2_ecmwf_ifs025": [50.0] * 24,
     }
-    fake_obs = [[1798730000, 99.0, 40.0, 5.0, 180.0, 0]]
-    feat_dm1, ens_dm1, obs_max_dm1, _ = _extract_temp_features(st, "2026-12-31", -1, 18, 1798671600, om, fake_obs, bias)
-    # Must see ONLY 50F & 52F -> mean 51.0F (never 99F!) and obs_max must be None!
-    assert math.isclose(ens_dm1, 51.0, abs_tol=1e-6)
-    assert obs_max_dm1 is None
-    assert feat_dm1[2] == 0.0 and feat_dm1[3] == 0.0
+    cp_ts_08h = 1798722000  # 2026-12-31 08:00 EST (13:00Z)
+    mos_runs = [
+        {"rt": cp_ts_08h - 7 * 3600, "txn": 53.0, "xnd": 1.5, "max_tmp": 52.0, "aft_sky": 40.0, "aft_wsp": 8.0, "aft_sol": 25.0, "hr": {"8": 44.0}},
+        # Issued only 30 min before checkpoint (inside 90-min publication buffer!) -> MUST be ignored!
+        {"rt": cp_ts_08h - 1800, "txn": 999.0, "xnd": 1.0, "max_tmp": 999.0, "aft_sky": 0.0, "aft_wsp": 0.0, "aft_sol": 0.0, "hr": {"8": 999.0}},
+        # Issued after checkpoint -> MUST be ignored!
+        {"rt": cp_ts_08h + 3600, "txn": 999.0, "xnd": 1.0, "max_tmp": 999.0, "aft_sky": 0.0, "aft_wsp": 0.0, "aft_sol": 0.0, "hr": {"8": 999.0}},
+    ]
+    fake_obs = [[cp_ts_08h - 1200, 46.0, 35.0, 6.0, 180.0, 20]]
+
+    # 1. D-1 18:00: no obs, no Day-0, no future MOS
+    feat_dm1, base_dm1, obs_max_dm1, _ = _extract_temp_features(st, "2026-12-31", -1, 18, cp_ts_08h - 14 * 3600, om, fake_obs, bias, mos_runs=mos_runs)
+    assert math.isclose(base_dm1, 51.0, abs_tol=1e-6)
+    assert obs_max_dm1 is None and feat_dm1[2] == 0.0 and feat_dm1[3] == 0.0
+
+    # 2. D 08:00: uses strictly causal 06Z NBS (`53.0F`) + causal ASOS (`46.0F`), NEVER 999.0F!
+    feat_08, base_08, obs_max_08, obs_res_08 = _extract_temp_features(st, "2026-12-31", 0, 8, cp_ts_08h, om, fake_obs, bias, mos_runs=mos_runs)
+    assert math.isclose(base_08, 53.0, abs_tol=1e-6)
+    assert math.isclose(obs_max_08 or 0.0, 46.0, abs_tol=1e-6)
+    assert math.isclose(obs_res_08, 2.0, abs_tol=1e-6)  # 46F actual - 44F NBS 8am pred!
+    assert all(abs(x) < 200.0 for x in feat_08)
+
+
+def test_parse_iem_nbs_csv_extracts_daytime_high_and_west_coast_local_hours():
+    sample_csv = (
+        "runtime,ftime,model,tmp,dpt,wdr,wsp,sky,sol,txn,xnd\n"
+        "2026-12-30 06:00:00,2026-12-30 18:00:00,NBS,61,48,240,8,20,45,,\n"
+        "2026-12-30 06:00:00,2026-12-30 21:00:00,NBS,65,49,250,10,15,50,,\n"
+        "2026-12-30 06:00:00,2026-12-31 00:00:00,NBS,63,50,250,9,10,10,66.0,1.5\n"
+        "2026-12-30 06:00:00,2026-12-31 12:00:00,NBS,54,48,200,4,30,0,53.0,3.0\n"
+    )
+    parsed = parse_iem_nbs_csv(sample_csv, "America/Los_Angeles")
+    assert "2026-12-30" in parsed
+    run = parsed["2026-12-30"][0]
+    assert run["txn"] == 66.0 and run["xnd"] == 1.5
+    assert run["max_tmp"] == 65.0
+    assert run["hr"].get("13") == 65.0  # 21:00Z = 13:00 PST!
 
 
 def test_weather_taker_and_maker_evaluators():
